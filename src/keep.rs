@@ -1,0 +1,205 @@
+//! What is known about both devices, what of it is shown, and what is kept for next time.
+
+use crate::{Device, Reading};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// At this much the one message comes.
+pub const LOW: u8 = 15;
+/// Once it's back above this, the next discharge gets a message of its own. The gap is there as a level can waver.
+const REFILLED: u8 = 25;
+/// Two readings further apart than this, in seconds, don't show that it was on all the while. They come every five minutes.
+const UNBROKEN: u64 = 11 * 60;
+/// How long it has to have been on, in seconds, and how much has to be gone, before guessing how long the rest will last.
+const ENOUGH: (u64, u8) = (2 * 3600, 3);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Known {
+    /// The last level it gave.
+    pub last: Option<u8>,
+    /// The message has been shown for this discharge.
+    warned: bool,
+    /// When that last level came, in seconds since 1970.
+    pub at: u64,
+    /// The level this discharge is counted from, and for how many seconds it has been on since.
+    from: u8,
+    on: u64,
+    /// What it said the last time it was asked. Nothing yet, right after the start.
+    #[serde(skip)]
+    pub now: Option<Reading>,
+}
+
+impl Known {
+    /// Takes in what it said, and when. True if it's time for the message.
+    pub fn hear(&mut self, reading: Reading, when: u64) -> bool {
+        let before = self.now.replace(reading);
+        if let Reading::Level { percent, charging } = reading {
+            // A level can waver by a point or two without having been charged.
+            let refilled = self.last.is_none_or(|last| percent > last.saturating_add(2));
+            if charging || refilled || percent > self.from {
+                (self.from, self.on) = (percent, 0);
+            } else if matches!(before, Some(Reading::Level { charging: false, .. })) {
+                let gone = when.saturating_sub(self.at);
+                self.on += if gone <= UNBROKEN { gone } else { 0 };
+            }
+            self.at = when;
+        }
+        match reading {
+            Reading::Level { percent, charging } => {
+                self.last = Some(percent);
+                if charging || percent >= REFILLED {
+                    self.warned = false;
+                } else if percent <= LOW && !self.warned {
+                    self.warned = true;
+                    return true;
+                }
+            }
+            Reading::Filling => self.warned = false,
+            Reading::Away | Reading::Busy | Reading::Missing => {}
+        }
+        false
+    }
+
+    /// How many hours of use are left, going by this discharge so far.
+    pub fn hours(&self) -> Option<u32> {
+        let Some(Reading::Level { percent, charging: false }) = self.now else { return None };
+        let gone = self.from.saturating_sub(percent);
+        (self.on >= ENOUGH.0 && gone >= ENOUGH.1).then(|| (self.on as f64 / 3600.0 / f64::from(gone) * f64::from(percent)).round() as u32)
+    }
+
+    /// What the quiet line says instead while it's pointed at, if there's anything to add.
+    pub fn more(&self, when: u64) -> Option<String> {
+        match self.now {
+            Some(Reading::Level { .. }) => self.hours().map(|hours| if hours == 0 { "Under 1 h left".into() } else { format!("About {hours} h left") }),
+            Some(Reading::Away) if self.last.is_some() && self.at > 0 => {
+                let minutes = when.saturating_sub(self.at) / 60;
+                Some(match minutes {
+                    0 => "Just now".into(),
+                    1..60 => format!("{minutes} min ago"),
+                    60..1440 => format!("{} h ago", minutes / 60),
+                    1440..2880 => "1 day ago".into(),
+                    _ => format!("{} days ago", minutes / 1440),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn face(&self, device: Device) -> Face {
+        let name = || device.name().to_owned();
+        let away = |line| Face { ring: None, number: Number::Dash, bolt: false, awake: false, line };
+        match self.now {
+            Some(Reading::Level { percent, charging }) => Face { ring: Some(percent), number: Number::Percent(percent), bolt: charging, awake: true, line: name() },
+            // How far it is isn't known until it's unplugged, so there's no number to go by.
+            Some(Reading::Filling) => Face { ring: self.last, number: Number::None, bolt: true, awake: true, line: "Charging".into() },
+            // A mouse is hardly ever switched off, only asleep, and loses next to nothing meanwhile: its level still counts.
+            Some(Reading::Away) if device == Device::Mouse => Face { line: "Asleep".into(), ..self.last.map_or(away(String::new()), |last| Face { ring: Some(last), number: Number::Percent(last), ..away(String::new()) }) },
+            Some(Reading::Away) => away(self.last.map_or("Off".into(), |last| format!("Last {last}%"))),
+            Some(Reading::Busy) => away(format!("In use by {}", if device == Device::Mouse { "G HUB" } else { "NGENUITY" })),
+            Some(Reading::Missing) => away("Not plugged in".into()),
+            // Something shows at once, and is put right within a second.
+            None => match self.last {
+                Some(last) => Face { ring: Some(last), number: Number::Percent(last), bolt: false, awake: true, line: name() },
+                None => away(name()),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number {
+    Percent(u8),
+    Dash,
+    /// Only the bolt.
+    None,
+}
+
+/// What the popup shows for one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    /// How full the ring is. `None` leaves it dim.
+    pub ring: Option<u8>,
+    pub number: Number,
+    pub bolt: bool,
+    /// Its drawing is dimmed when it isn't.
+    pub awake: bool,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    pub mouse: Known,
+    pub headset: Known,
+    /// Where the popup was opened last.
+    pub anchor: Option<(i32, i32)>,
+}
+
+impl Kept {
+    pub fn of(&self, device: Device) -> &Known {
+        match device {
+            Device::Mouse => &self.mouse,
+            Device::Headset => &self.headset,
+        }
+    }
+
+    pub fn of_mut(&mut self, device: Device) -> &mut Known {
+        match device {
+            Device::Mouse => &mut self.mouse,
+            Device::Headset => &mut self.headset,
+        }
+    }
+
+    /// The lower of the two, for the icon: of those that are on, a sleeping mouse included, or else of what was last known.
+    pub fn lowest(&self) -> Option<u8> {
+        let on = Device::ALL.iter().filter_map(|d| match (self.of(*d).now, d) {
+            (Some(Reading::Level { percent, .. }), _) => Some(percent),
+            (Some(Reading::Away), Device::Mouse) => self.mouse.last,
+            _ => None,
+        });
+        on.min().or_else(|| Device::ALL.iter().filter_map(|d| self.of(*d).last).min())
+    }
+
+    /// When pointing at the icon.
+    pub fn words(&self) -> String {
+        let one = |device: Device| {
+            let face = self.of(device).face(device);
+            let name = device.name();
+            match face.number {
+                Number::Percent(p) if face.bolt => format!("{name} {p}%, charging"),
+                Number::Percent(p) => format!("{name} {p}%"),
+                Number::None => format!("{name} charging"),
+                Number::Dash => match self.of(device).last {
+                    Some(last) => format!("{name} off, last {last}%"),
+                    None => format!("{name} off"),
+                },
+            }
+        };
+        Device::ALL.map(one).join("\n")
+    }
+
+    /// Whatever can't be read, such as something a later version wrote, is left out and the rest still counts.
+    pub fn load(path: &Path) -> Self {
+        let Some(all) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return Self::default() };
+        fn part<T: serde::de::DeserializeOwned + Default>(all: &serde_json::Value, name: &str) -> T {
+            all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+        }
+        let mut kept = Self { mouse: part(&all, "mouse"), headset: part(&all, "headset"), anchor: part(&all, "anchor") };
+        for device in Device::ALL {
+            let known = kept.of_mut(device);
+            known.last = known.last.filter(|last| *last <= 100);
+        }
+        kept
+    }
+
+    /// Written beside the old one first, so there's always a whole one.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let fresh = path.with_extension("new");
+        std::fs::write(&fresh, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&fresh, path)
+    }
+}
