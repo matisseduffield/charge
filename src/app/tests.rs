@@ -1,12 +1,13 @@
 //! The popup without a window: frames are run by hand, and what's drawn is read back.
 
 use super::*;
-use charge::{Reading, keep::Kept};
+use super::{pictures::Paper, settings::{SETTINGS, Section}};
+use charge::{sounds::Sound, Reading, keep::Kept, prefs::{Follow, Prefs, Style}};
 use eframe::egui::{Event as E, PointerButton, RawInput, Shape};
 
-struct Screen {
-    ctx: egui::Context,
-    app: App,
+pub struct Screen {
+    pub ctx: egui::Context,
+    pub app: App,
     tell: mpsc::Sender<Event>,
     asked: mpsc::Receiver<()>,
     time: f64,
@@ -14,34 +15,43 @@ struct Screen {
     /// Everything drawn, as one box.
     ink: Rect,
     delay: Duration,
+    pub paper: Paper,
+    folder: std::path::PathBuf,
 }
 
 impl Screen {
-    fn with(mouse: Reading, headset: Reading) -> Self {
+    pub fn with(mouse: Reading, headset: Reading) -> Self {
+        Self::sized(mouse, headset, 1.0)
+    }
+
+    pub fn sized(mouse: Reading, headset: Reading, scale: f32) -> Self {
+        static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = std::env::temp_dir().join(format!("charge-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
         look::style(&ctx);
         ctx.enable_accesskit();
         ctx.options_mut(|o| o.warn_on_id_clash = true);
         let mut kept = Kept::default();
-        kept.mouse.hear(mouse, reader::clock());
-        kept.headset.hear(headset, reader::clock());
-        let file = std::env::temp_dir().join(format!("charge-app-{}-{:?}.json", std::process::id(), std::thread::current().id()));
+        kept.mouse.hear(mouse, reader::clock(), &Prefs::default());
+        kept.headset.hear(headset, reader::clock(), &Prefs::default());
+        let file = folder.join("charge.json");
         let (reader, asked) = Reader::still(file, kept);
         let (tell, events) = mpsc::channel();
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
-        let mut screen = Self { ctx, app: App::with(window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX };
+        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, paper: Paper::default(), folder };
         screen.frame(Vec::new());
         screen
     }
 
-    fn open(&mut self, menu: bool) {
+    pub fn open(&mut self, menu: bool) {
         self.tell.send(Event::Opened { menu }).unwrap();
         self.frame(Vec::new());
         self.tell.send(Event::Shown).unwrap();
         self.wait(1.0);
     }
 
-    fn wait(&mut self, seconds: f32) {
+    pub fn wait(&mut self, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             self.frame(Vec::new());
         }
@@ -49,7 +59,7 @@ impl Screen {
 
     fn frame(&mut self, events: Vec<E>) {
         self.time += 1.0 / 60.0;
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window_size(self.app.page))), time: Some(self.time), events, focused: true, ..Default::default() };
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: true, ..Default::default() };
         input.viewports.entry(input.viewport_id).or_default().focused = Some(true);
         self.app.take_events(&self.ctx.clone());
         let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
@@ -70,8 +80,42 @@ impl Screen {
         for shape in &out.shapes {
             read(&shape.shape, &mut self.texts, &mut self.ink);
         }
-        out.drop_without_applying_deltas();
+        self.paper.take(out.textures_delta, out.shapes);
         assert!(!self.texts.iter().any(|(t, _)| t.contains('🔥')), "two things share an id");
+    }
+
+    pub fn size(&self) -> Vec2 {
+        if self.app.settings.is_some() { SETTINGS } else { window_size(self.app.page) }
+    }
+
+    pub fn settings(&mut self, section: Section) {
+        self.open(false);
+        self.app.open_settings(section);
+        self.wait(1.0);
+    }
+
+    pub fn point(&mut self, words: &str) {
+        self.frame(vec![E::PointerMoved(self.place(words))]);
+        self.wait(0.5);
+    }
+
+    /// The last one that says so: a page is drawn after the sidebar.
+    fn place(&self, words: &str) -> Pos2 {
+        self.texts.iter().rfind(|(t, _)| t == words).unwrap_or_else(|| panic!("{words} isn't in {:?}", self.words())).1.center()
+    }
+
+    pub fn press(&mut self, words: &str) {
+        self.click(self.place(words));
+        self.wait(1.0);
+    }
+
+    fn prefs(&self) -> Prefs {
+        self.app.reader.prefs.lock().unwrap().clone()
+    }
+
+    fn escape(&mut self) {
+        self.frame(vec![E::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        self.wait(0.5);
     }
 
     fn click(&mut self, at: Pos2) {
@@ -85,7 +129,13 @@ impl Screen {
     }
 }
 
-fn level(percent: u8) -> Reading {
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+pub fn level(percent: u8) -> Reading {
     Reading::Level { percent, charging: false }
 }
 
@@ -103,7 +153,7 @@ fn shows_what_the_design_shows() {
 
 #[test]
 fn every_state_has_words_that_fit() {
-    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "In use by G HUB"), (Reading::Missing, "Not plugged in"), (Reading::Filling, "Charging")] {
+    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "By G HUB"), (Reading::Missing, "Unplugged"), (Reading::Filling, "Charging")] {
         let mut s = Screen::with(reading, Reading::Busy);
         s.open(false);
         assert!(s.words().contains(&line), "{reading:?}: {:?}", s.words());
@@ -144,7 +194,7 @@ fn opening_asks_the_devices_again_and_starts_from_empty() {
 fn the_menu_has_a_switch_and_a_way_out() {
     let mut s = Screen::with(level(72), level(38));
     s.open(true);
-    assert_eq!(s.words(), ["Start with Windows", "Quit Charge"]);
+    assert_eq!(s.words(), ["Settings", "Start with Windows", "Quit Charge"]);
 }
 
 #[test]
@@ -177,7 +227,7 @@ fn pointing_at_a_ring_says_more() {
         // Three hours of use for four points.
         let mut kept = s.app.reader.kept.lock().unwrap();
         for i in 0..=36u64 {
-            kept.mouse.hear(level(80 - (i / 9) as u8), 1000 + i * 300);
+            kept.mouse.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
         }
     }
     s.open(false);
@@ -191,4 +241,140 @@ fn pointing_at_a_ring_says_more() {
     s.frame(vec![E::PointerMoved(mouse + vec2(139.0, 0.0))]);
     s.wait(0.5);
     assert_eq!(s.words(), ["76%", "Mouse", "38%", "Headset"]);
+}
+
+#[test]
+fn settings_open_from_the_menu_and_close_again() {
+    let mut s = Screen::with(level(72), level(38));
+    s.open(true);
+    s.press("Settings");
+    assert!(s.app.settings.is_some() && s.words().contains(&"Cloud Alpha Wireless"), "{:?}", s.words());
+    s.escape();
+    assert!(s.app.settings.is_none());
+    s.open(false);
+    assert_eq!(s.words(), ["72%", "Mouse", "38%", "Headset"]);
+}
+
+#[test]
+fn every_page_fits_and_comes_to_rest() {
+    for scale in [1.0, 1.25, 1.5] {
+        for section in [Section::Devices, Section::Icon, Section::Messages, Section::General, Section::About] {
+            let mut s = Screen::sized(Reading::Level { percent: 100, charging: true }, Reading::Away, scale);
+            s.settings(section);
+            if s.words().contains(&"Advanced options") {
+                s.press("Advanced options");
+            }
+            // How long ago it was asked changes once a minute. Nothing else wakes it.
+            assert!(s.delay > Duration::from_secs(if section == Section::General { 0 } else { 3600 }), "{section:?} wants another frame in {:?}", s.delay);
+            let room = Rect::from_min_size(Pos2::ZERO, SETTINGS).shrink(8.0);
+            for (at, (text, rect)) in s.texts.iter().enumerate() {
+                assert!(room.contains_rect(*rect), "{section:?}: {text} sticks out");
+                for (other, theirs) in &s.texts[at + 1..] {
+                    assert!(!rect.shrink(1.0).intersects(theirs.shrink(1.0)), "{section:?}: {text} runs into {other}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_chosen_counts_and_is_kept() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::Icon);
+    s.press("Headset");
+    s.press("Battery");
+    s.press("Advanced options");
+    s.press("40%");
+    s.press("Messages");
+    s.press("20%");
+    s.press("Low battery");
+    let wanted = Prefs { follow: Follow::Headset, style: Style::Battery, amber: 40, low_at: 20, low: false, ..Default::default() };
+    assert_eq!(s.prefs(), wanted);
+    assert_eq!(Prefs::load(&s.folder.join("settings.json")), wanted);
+    assert!(!s.words().contains(&"Tell me at") && !s.words().contains(&"Advanced options"));
+    assert_eq!(reader::HEARD.get(), None, "nothing is heard until it's asked for");
+    s.press("General");
+    s.press("Sounds");
+    assert_eq!(reader::HEARD.get(), Some(Sound::Full));
+    s.press("Advanced options");
+    assert_eq!(reader::HEARD.get(), Some(Sound::Switch));
+    let wanted = Prefs { sound: true, ..wanted };
+    s.press("Reset every setting");
+    s.escape();
+    assert_eq!(s.prefs(), wanted, "it was only asked about");
+    s.press("Reset every setting");
+    s.press("Reset");
+    assert_eq!(s.prefs(), Prefs::default());
+}
+
+#[test]
+fn one_of_the_two_always_stays() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::Devices);
+    while s.asked.try_recv().is_ok() {}
+    s.press("Show the headset");
+    assert_eq!((s.prefs().mouse, s.prefs().headset), (true, false));
+    assert!(s.asked.try_recv().is_ok(), "what's shown is asked right away");
+    s.escape();
+    s.open(false);
+    assert_eq!(s.words(), ["72%", "Mouse"]);
+    assert!((s.place("Mouse").x - (ROOM + WIDTH / 2.0)).abs() < 1.0);
+    s.app.open_settings(Section::Devices);
+    s.wait(1.0);
+    s.press("Show the mouse");
+    assert_eq!((s.prefs().mouse, s.prefs().headset), (false, true));
+}
+
+#[test]
+fn the_time_left_can_always_be_there() {
+    let mut s = Screen::with(level(72), level(38));
+    for i in 0..=36u64 {
+        s.app.reader.kept.lock().unwrap().mouse.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
+    }
+    s.settings(Section::Devices);
+    s.press("Always show the time left");
+    s.escape();
+    s.open(false);
+    // Nothing is known about the headset yet.
+    assert_eq!(s.words(), ["76%", "About 57 h left", "38%", "Headset"]);
+    s.frame(vec![E::PointerMoved(pos2(ROOM + WIDTH / 2.0 - 69.5, ROOM + 60.0))]);
+    s.wait(0.5);
+    assert_eq!(s.words()[1], "Mouse");
+}
+
+/// The rings fill one after the other, and the numbers count along.
+#[test]
+fn rings_fill_when_they_come_into_view() {
+    let mut s = Screen::with(level(72), level(38));
+    s.tell.send(Event::Opened { menu: false }).unwrap();
+    s.frame(Vec::new());
+    s.tell.send(Event::Shown).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..45 {
+        s.frame(Vec::new());
+        if s.words().len() < 4 {
+            // It can't be seen yet.
+            continue;
+        }
+        let number = |at: usize| s.words()[at].trim_end_matches('%').parse::<u8>().unwrap();
+        seen.push((number(0), number(2)));
+    }
+    assert!(seen.is_sorted_by(|a, b| a.0 <= b.0 && a.1 <= b.1), "{seen:?}");
+    assert!(seen[0].0 < 20 && seen[8].0 > seen[8].1 && seen.last() == Some(&(72, 38)), "{seen:?}");
+    assert!(s.delay > Duration::from_secs(3600));
+}
+
+#[test]
+fn a_popup_without_the_focus_goes_when_someone_clicks_beside_it() {
+    let mut s = Screen::with(level(80), level(80));
+    s.open(false);
+    assert!(s.app.had_focus);
+    s.tell.send(Event::Beside).unwrap();
+    s.app.take_events(&s.ctx.clone());
+    assert!(!s.app.had_focus, "it closed");
+    // The settings are an ordinary window, and stay.
+    s.settings(settings::Section::General);
+    s.tell.send(Event::Beside).unwrap();
+    s.wait(0.2);
+    assert!(s.app.settings.is_some());
 }

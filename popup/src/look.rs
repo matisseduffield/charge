@@ -49,6 +49,8 @@ pub fn style(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
+    // Ctrl and plus would make everything bigger until the next start.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|style| {
         style.visuals.override_text_color = Some(TEXT);
         style.visuals.panel_fill = Color32::TRANSPARENT;

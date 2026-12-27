@@ -1,6 +1,6 @@
 //! What the devices say, played back by something made up, and what's made of it.
 
-use charge::{Device, Reading, headset, keep::{Kept, Number}, line::Line, mouse::{self, Fault}, ring};
+use charge::{Device, Reading, headset, keep::{Known, News, Kept, Number}, line::Line, mouse::{self, Fault}, prefs::{Follow, Prefs, Style}, ring};
 use std::{collections::VecDeque, time::Duration};
 
 /// Answers each question through a function; other programs' traffic comes first.
@@ -58,8 +58,7 @@ fn a_mouse_of_each_kind_is_understood() {
     assert_eq!(ask(0x1004, [72, 4, 1]), Ok(Reading::Level { percent: 72, charging: true }));
     assert_eq!(ask(0x1004, [0, 2, 0]), Ok(Reading::Level { percent: 20, charging: false }));
     assert_eq!(ask(0x1000, [55, 50, 0]), Ok(Reading::Level { percent: 55, charging: false }));
-    assert_eq!(ask(0x1001, [0x0F, 0x01, 0]), Ok(Reading::Level { percent: 50, charging: false }));
-    assert_eq!(ask(0x1001, [0x0F, 0x01, 0x80]), Ok(Reading::Filling));
+    assert_eq!(ask(0x1001, [0x0E, 0xE3, 0x80]), Ok(Reading::Level { percent: 50, charging: true }));
     assert_eq!(ask(0x2201, [1, 2, 3]), Err(Fault::Unknown));
 }
 
@@ -77,7 +76,7 @@ fn a_sleeping_mouse_is_silent_not_broken() {
 
 #[test]
 fn voltage_becomes_a_sensible_percentage() {
-    assert_eq!([4300, 4200, 3841, 3742, 3614, 3499, 3000].map(mouse::from_voltage), [100, 100, 50, 23, 5, 0, 0]);
+    assert_eq!([4300, 4186, 3811, 3579, 3000].map(mouse::from_voltage), [100, 100, 50, 2, 0]);
     let all: Vec<u8> = (3400..4300).map(mouse::from_voltage).collect();
     assert!(all.is_sorted());
 }
@@ -111,7 +110,7 @@ fn level(percent: u8) -> Reading {
 #[test]
 fn one_message_for_each_discharge() {
     let mut kept = Kept::default();
-    let mut hear = |r| kept.mouse.hear(r, 1000);
+    let mut hear = |r| kept.mouse.hear(r, 1000, &Prefs::default()).is_some();
     assert_eq!([16, 15, 14, 16, 15, 3].map(|p| hear(level(p))), [false, true, false, false, false, false]);
     assert!(!hear(Reading::Away));
     assert!(!hear(level(3)));
@@ -124,11 +123,11 @@ fn one_message_for_each_discharge() {
 #[test]
 fn what_was_last_known_stays_in_sight() {
     let mut kept = Kept::default();
-    kept.headset.hear(level(38), 1000);
-    kept.headset.hear(Reading::Away, 1000);
+    kept.headset.hear(level(38), 1000, &Prefs::default());
+    kept.headset.hear(Reading::Away, 1000, &Prefs::default());
     let face = kept.headset.face(Device::Headset);
-    assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Dash, "Last 38%"));
-    kept.headset.hear(Reading::Filling, 1000);
+    assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Word("Off"), "Headset"));
+    kept.headset.hear(Reading::Filling, 1000, &Prefs::default());
     let face = kept.headset.face(Device::Headset);
     assert_eq!((face.number, face.bolt, face.line.as_str()), (Number::None, true, "Charging"));
 }
@@ -136,18 +135,18 @@ fn what_was_last_known_stays_in_sight() {
 #[test]
 fn the_icon_follows_the_lower_one_that_is_on() {
     let mut kept = Kept::default();
-    assert_eq!(kept.lowest(), None);
-    kept.mouse.hear(level(72), 1000);
-    kept.headset.hear(level(38), 1000);
-    assert_eq!(kept.lowest(), Some(38));
-    kept.headset.hear(Reading::Away, 1000);
-    assert_eq!(kept.lowest(), Some(72));
-    assert_eq!(kept.words(), "Mouse 72%\nHeadset off, last 38%");
+    assert_eq!(kept.lowest(&Device::ALL), None);
+    kept.mouse.hear(level(72), 1000, &Prefs::default());
+    kept.headset.hear(level(38), 1000, &Prefs::default());
+    assert_eq!(kept.lowest(&Device::ALL), Some(38));
+    kept.headset.hear(Reading::Away, 1000, &Prefs::default());
+    assert_eq!(kept.lowest(&Device::ALL), Some(72));
+    assert_eq!(kept.words(&Prefs::default()), "Mouse 72%\nHeadset off, last 38%");
     // Asleep, so the icon doesn't jump. A headset that's off doesn't count while there's a mouse.
-    kept.mouse.hear(Reading::Away, 1000);
-    assert_eq!(kept.lowest(), Some(72));
-    kept.mouse.hear(Reading::Missing, 1000);
-    assert_eq!(kept.lowest(), Some(38));
+    kept.mouse.hear(Reading::Away, 1000, &Prefs::default());
+    assert_eq!(kept.lowest(&Device::ALL), Some(72));
+    kept.mouse.hear(Reading::Missing, 1000, &Prefs::default());
+    assert_eq!(kept.lowest(&Device::ALL), Some(38));
 }
 
 #[test]
@@ -155,12 +154,12 @@ fn it_is_all_still_there_next_time() {
     let folder = std::env::temp_dir().join(format!("charge-kept-{}", std::process::id()));
     let file = folder.join("charge.json");
     let mut kept = Kept { anchor: Some((10, 20)), ..Default::default() };
-    kept.mouse.hear(level(12), 1000);
+    kept.mouse.hear(level(12), 1000, &Prefs::default());
     kept.save(&file).unwrap();
     let mut again = Kept::load(&file);
     assert_eq!((again.mouse.last, again.anchor), (Some(12), Some((10, 20))));
     // Warned about already, so a restart doesn't bring the message back.
-    assert!(!again.mouse.hear(level(12), 1000));
+    assert!(again.mouse.hear(level(12), 1000, &Prefs::default()).is_none());
     // A later version's file, half of which means nothing here, and one that's broken.
     std::fs::write(&file, r#"{"mouse":{"last":{"left":5}},"headset":{"last":44,"new":1},"anchor":"top","more":[]}"#).unwrap();
     let later = Kept::load(&file);
@@ -173,27 +172,28 @@ fn it_is_all_still_there_next_time() {
 #[test]
 fn the_tiny_ring_fills_clockwise_from_the_top() {
     let size = 32;
-    let dots = ring::tray(size, Some(25));
+    let dots = ring::ring(size, Some(25), 0.05, 0.17, ring::USUAL);
     let at = |x: usize, y: usize| <[u8; 4]>::try_from(&dots[(y * size + x) * 4..][..4]).unwrap();
+    let tone = |percent| ring::tone(percent, ring::USUAL);
     let edge = 4; // the middle of the line
-    assert_eq!(at(size - 1 - edge, size / 2 - 5)[..3], ring::tone(25));
+    assert_eq!(at(size - 1 - edge, size / 2 - 5)[..3], tone(25));
     assert_eq!(at(size - 1 - edge, size / 2 - 5)[3], 255);
     assert!(at(edge, size / 2)[3] < 100, "the rest is only a hint");
     assert_eq!(at(size / 2, size / 2)[3], 0);
-    assert_eq!([50, 49, 20, 19].map(ring::tone), [ring::tone(100), ring::tone(38), ring::tone(38), ring::tone(1)]);
+    assert_eq!([50, 49, 20, 19].map(tone), [tone(100), tone(38), tone(38), tone(1)]);
 }
 
 #[test]
 fn a_sleeping_mouse_keeps_its_level() {
     let mut kept = Kept::default();
-    kept.mouse.hear(Reading::Away, 1000);
+    kept.mouse.hear(Reading::Away, 1000, &Prefs::default());
     let face = kept.mouse.face(Device::Mouse);
-    assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Dash, "Asleep"));
-    kept.mouse.hear(level(74), 1000);
-    kept.mouse.hear(Reading::Away, 1300);
+    assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Word("Asleep"), "Mouse"));
+    kept.mouse.hear(level(74), 1000, &Prefs::default());
+    kept.mouse.hear(Reading::Away, 1300, &Prefs::default());
     let face = kept.mouse.face(Device::Mouse);
     assert_eq!((face.ring, face.number, face.awake, face.line.as_str()), (Some(74), Number::Percent(74), false, "Asleep"));
-    let ago = |seconds: u64| kept.mouse.more(1000 + seconds).unwrap();
+    let ago = |seconds: u64| kept.mouse.more(Device::Mouse, 1000 + seconds).unwrap();
     assert_eq!([5, 300, 7300, 90_000, 200_000].map(ago), ["Just now", "5 min ago", "2 h ago", "1 day ago", "2 days ago"]);
 }
 
@@ -205,19 +205,80 @@ fn time_left_counts_only_time_in_use() {
     // An hour a day for four days, a point each: 1 point an hour, however long the nights are.
     for day in 0..4u8 {
         for _ in 0..13 {
-            headset.hear(level(50 - day), when);
+            headset.hear(level(50 - day), when, &Prefs::default());
             when += 300;
         }
-        headset.hear(Reading::Away, when);
+        headset.hear(Reading::Away, when, &Prefs::default());
         when += 23 * 3600;
         assert_eq!(headset.hours(), None);
     }
-    headset.hear(level(46), when);
+    headset.hear(level(46), when, &Prefs::default());
     assert_eq!(headset.hours(), Some(46));
     // Wavering up by one changes little; charging starts it over.
-    headset.hear(level(47), when + 300);
+    headset.hear(level(47), when + 300, &Prefs::default());
     assert!(headset.hours().is_some());
-    headset.hear(Reading::Level { percent: 60, charging: true }, when + 600);
-    headset.hear(level(90), when + 900);
-    assert_eq!((headset.hours(), headset.more(when + 900)), (None, None));
+    headset.hear(Reading::Level { percent: 60, charging: true }, when + 600, &Prefs::default());
+    headset.hear(level(90), when + 900, &Prefs::default());
+    assert_eq!((headset.hours(), headset.more(Device::Headset, when + 900)), (None, None));
+}
+
+#[test]
+fn messages_follow_what_was_chosen() {
+    let hear = |known: &mut Known, prefs: &Prefs, percent, charging| known.hear(Reading::Level { percent, charging }, 1000, prefs);
+    let mut known = Known::default();
+    let mut prefs = Prefs { low_at: 30, again: true, ..Default::default() };
+    assert_eq!([31, 30, 29, 5, 4, 1].map(|p| hear(&mut known, &prefs, p, false)), [None, Some(News::Low), None, Some(News::Low), None, None]);
+    // One that's nearly empty the first time it's heard gets one message, not two.
+    let mut known = Known::default();
+    assert_eq!([4, 3].map(|p| hear(&mut known, &prefs, p, false)), [Some(News::Low), None]);
+    // Off, and on again before it was charged.
+    let mut known = Known::default();
+    prefs.low = false;
+    assert_eq!(hear(&mut known, &prefs, 20, false), None);
+    prefs.low = true;
+    assert_eq!(hear(&mut known, &prefs, 20, false), Some(News::Low));
+    // Full: once for each charge, and only for whoever wants it.
+    assert_eq!(hear(&mut known, &prefs, 100, true), None);
+    prefs.full = true;
+    assert_eq!([(100, true), (99, true), (100, false), (100, true), (60, false), (97, true), (98, true)].map(|(p, c)| hear(&mut known, &prefs, p, c)), [Some(News::Full), None, None, None, None, None, Some(News::Full)]);
+}
+
+#[test]
+fn the_icon_follows_what_was_chosen() {
+    let mut kept = Kept::default();
+    kept.mouse.hear(level(72), 1000, &Prefs::default());
+    kept.headset.hear(level(38), 1000, &Prefs::default());
+    let mut prefs = Prefs::default();
+    assert_eq!(kept.level(&prefs), Some(38));
+    prefs.follow = Follow::Mouse;
+    assert_eq!(kept.level(&prefs), Some(72));
+    prefs.flip(Device::Mouse);
+    assert_eq!((kept.level(&prefs), kept.words(&prefs).as_str()), (Some(38), "Headset 38%"));
+    prefs.flip(Device::Headset);
+    assert_eq!((prefs.mouse, prefs.headset), (true, false));
+    for style in Style::ALL {
+        for size in [16, 20, 24, 32] {
+            for percent in [None, Some(0), Some(1), Some(100)] {
+                kept.mouse.last = percent;
+                let dots = ring::tray(size, &kept, &Prefs { style, ..Default::default() });
+                assert_eq!(dots.len(), size * size * 4);
+                assert!(dots.chunks_exact(4).any(|dot| dot[3] > 60), "{style:?} can't be seen at {percent:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn half_of_the_choices_are_better_than_none() {
+    let folder = std::env::temp_dir().join(format!("charge-prefs-{}", std::process::id()));
+    let file = folder.join("settings.json");
+    assert_eq!(Prefs::load(&file), Prefs::default());
+    let mine = Prefs { headset: false, every: 1, style: Style::Both, amber: 30, red: 10, sound: true, ..Default::default() };
+    mine.save(&file).unwrap();
+    assert_eq!(Prefs::load(&file), mine);
+    std::fs::write(&file, r#"{"mouse":false,"headset":false,"every":0,"style":"Star","amber":"much","low_at":30,"new":1}"#).unwrap();
+    assert_eq!(Prefs::load(&file), Prefs { mouse: false, low_at: 30, ..Default::default() });
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(Prefs::load(&file), Prefs::default());
+    std::fs::remove_dir_all(folder).unwrap();
 }

@@ -1,15 +1,18 @@
 //! What is known about both devices, what of it is shown, and what is kept for next time.
 
-use crate::{Device, Reading};
+use crate::{
+    Device, Reading,
+    prefs::{Follow, Prefs},
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// At this much the one message comes.
-pub const LOW: u8 = 15;
-/// Once it's back above this, the next discharge gets a message of its own. The gap is there as a level can waver.
-const REFILLED: u8 = 25;
-/// Two readings further apart than this, in seconds, don't show that it was on all the while. They come every five minutes.
-const UNBROKEN: u64 = 11 * 60;
+/// At this much there may be another message.
+const LAST: u8 = 5;
+/// Once it's this much above where the message came, the next discharge gets one of its own. A level can waver.
+const REFILLED: u8 = 10;
+/// From here on it counts as full. Many never say 100.
+const FULL: u8 = 98;
 /// How long it has to have been on, in seconds, and how much has to be gone, before guessing how long the rest will last.
 const ENOUGH: (u64, u8) = (2 * 3600, 3);
 
@@ -20,6 +23,10 @@ pub struct Known {
     pub last: Option<u8>,
     /// The message has been shown for this discharge.
     warned: bool,
+    /// So has the one for when it's nearly empty.
+    last_call: bool,
+    /// And the one for when it's full, for this charge.
+    told_full: bool,
     /// When that last level came, in seconds since 1970.
     pub at: u64,
     /// The level this discharge is counted from, and for how many seconds it has been on since.
@@ -30,9 +37,18 @@ pub struct Known {
     pub now: Option<Reading>,
 }
 
+/// What there's a message about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    Low,
+    Full,
+}
+
 impl Known {
-    /// Takes in what it said, and when. True if it's time for the message.
-    pub fn hear(&mut self, reading: Reading, when: u64) -> bool {
+    /// Takes in what it said, and when. Gives back what there should be a message about.
+    pub fn hear(&mut self, reading: Reading, when: u64, prefs: &Prefs) -> Option<News> {
+        // Two readings further apart than this don't show that it was on all the while.
+        let unbroken = (2 * prefs.every + 1) * 60;
         let before = self.now.replace(reading);
         if let Reading::Level { percent, charging } = reading {
             // A level can waver by a point or two without having been charged.
@@ -41,24 +57,37 @@ impl Known {
                 (self.from, self.on) = (percent, 0);
             } else if matches!(before, Some(Reading::Level { charging: false, .. })) {
                 let gone = when.saturating_sub(self.at);
-                self.on += if gone <= UNBROKEN { gone } else { 0 };
+                self.on += if gone <= unbroken { gone } else { 0 };
             }
             self.at = when;
         }
         match reading {
             Reading::Level { percent, charging } => {
                 self.last = Some(percent);
-                if charging || percent >= REFILLED {
-                    self.warned = false;
-                } else if percent <= LOW && !self.warned {
+                if !charging {
+                    self.told_full &= percent >= FULL - 3;
+                } else if prefs.full && percent >= FULL && !self.told_full {
+                    self.told_full = true;
+                    return Some(News::Full);
+                }
+                if charging || percent >= prefs.low_at + REFILLED {
+                    (self.warned, self.last_call) = (false, false);
+                } else if !prefs.low {
+                    // Switched on later, it still comes for this discharge.
+                } else if percent <= LAST && !self.last_call {
+                    // Whoever hasn't heard yet hears it now, and only once.
+                    let first = !std::mem::replace(&mut self.warned, true);
+                    self.last_call = true;
+                    return (first || prefs.again).then_some(News::Low);
+                } else if percent <= prefs.low_at && !self.warned {
                     self.warned = true;
-                    return true;
+                    return Some(News::Low);
                 }
             }
-            Reading::Filling => self.warned = false,
+            Reading::Filling => (self.warned, self.last_call) = (false, false),
             Reading::Away | Reading::Busy | Reading::Missing => {}
         }
-        false
+        None
     }
 
     /// How many hours of use are left, going by this discharge so far.
@@ -69,18 +98,20 @@ impl Known {
     }
 
     /// What the quiet line says instead while it's pointed at, if there's anything to add.
-    pub fn more(&self, when: u64) -> Option<String> {
+    pub fn more(&self, device: Device, when: u64) -> Option<String> {
         match self.now {
             Some(Reading::Level { .. }) => self.hours().map(|hours| if hours == 0 { "Under 1 h left".into() } else { format!("About {hours} h left") }),
             Some(Reading::Away) if self.last.is_some() && self.at > 0 => {
                 let minutes = when.saturating_sub(self.at) / 60;
-                Some(match minutes {
+                let ago = match minutes {
                     0 => "Just now".into(),
                     1..60 => format!("{minutes} min ago"),
                     60..1440 => format!("{} h ago", minutes / 60),
                     1440..2880 => "1 day ago".into(),
                     _ => format!("{} days ago", minutes / 1440),
-                })
+                };
+                // The mouse still shows its level above this. The headset doesn't, so it comes along here.
+                Some(if device == Device::Mouse { ago } else { format!("{}%, {}", self.last?, ago.to_lowercase()) })
             }
             _ => None,
         }
@@ -88,20 +119,23 @@ impl Known {
 
     pub fn face(&self, device: Device) -> Face {
         let name = || device.name().to_owned();
-        let away = |line| Face { ring: None, number: Number::Dash, bolt: false, awake: false, line };
+        let away = |word, line| Face { ring: None, number: Number::Word(word), bolt: false, awake: false, line };
         match self.now {
             Some(Reading::Level { percent, charging }) => Face { ring: Some(percent), number: Number::Percent(percent), bolt: charging, awake: true, line: name() },
             // How far it is isn't known until it's unplugged, so there's no number to go by.
             Some(Reading::Filling) => Face { ring: self.last, number: Number::None, bolt: true, awake: true, line: "Charging".into() },
             // A mouse is hardly ever switched off, only asleep, and loses next to nothing meanwhile: its level still counts.
-            Some(Reading::Away) if device == Device::Mouse => Face { line: "Asleep".into(), ..self.last.map_or(away(String::new()), |last| Face { ring: Some(last), number: Number::Percent(last), ..away(String::new()) }) },
-            Some(Reading::Away) => away(self.last.map_or("Off".into(), |last| format!("Last {last}%"))),
-            Some(Reading::Busy) => away(format!("In use by {}", if device == Device::Mouse { "G HUB" } else { "NGENUITY" })),
-            Some(Reading::Missing) => away("Not plugged in".into()),
+            Some(Reading::Away) if device == Device::Mouse => match self.last {
+                Some(last) => Face { ring: Some(last), number: Number::Percent(last), ..away("", "Asleep".into()) },
+                None => away("Asleep", name()),
+            },
+            Some(Reading::Away) => away("Off", name()),
+            Some(Reading::Busy) => away("In use", format!("By {}", if device == Device::Mouse { "G HUB" } else { "NGENUITY" })),
+            Some(Reading::Missing) => away("Unplugged", name()),
             // Something shows at once, and is put right within a second.
             None => match self.last {
                 Some(last) => Face { ring: Some(last), number: Number::Percent(last), bolt: false, awake: true, line: name() },
-                None => away(name()),
+                None => Face { number: Number::None, ..away("", name()) },
             },
         }
     }
@@ -110,8 +144,9 @@ impl Known {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Number {
     Percent(u8),
-    Dash,
-    /// Only the bolt.
+    /// Why there's no number, such as that it's off.
+    Word(&'static str),
+    /// Only the bolt, or nothing yet.
     None,
 }
 
@@ -151,32 +186,41 @@ impl Kept {
         }
     }
 
-    /// The lower of the two, for the icon: of those that are on, a sleeping mouse included, or else of what was last known.
-    pub fn lowest(&self) -> Option<u8> {
-        let on = Device::ALL.iter().filter_map(|d| match (self.of(*d).now, d) {
+    /// The level the icon shows.
+    pub fn level(&self, prefs: &Prefs) -> Option<u8> {
+        match prefs.follow {
+            Follow::Mouse if prefs.mouse => self.mouse.last,
+            Follow::Headset if prefs.headset => self.headset.last,
+            _ => self.lowest(&prefs.shown()),
+        }
+    }
+
+    /// The lower of the two: of those that are on, a sleeping mouse included, or else of what was last known.
+    pub fn lowest(&self, of: &[Device]) -> Option<u8> {
+        let on = of.iter().filter_map(|d| match (self.of(*d).now, d) {
             (Some(Reading::Level { percent, .. }), _) => Some(percent),
             (Some(Reading::Away), Device::Mouse) => self.mouse.last,
             _ => None,
         });
-        on.min().or_else(|| Device::ALL.iter().filter_map(|d| self.of(*d).last).min())
+        on.min().or_else(|| of.iter().filter_map(|d| self.of(*d).last).min())
     }
 
     /// When pointing at the icon.
-    pub fn words(&self) -> String {
+    pub fn words(&self, prefs: &Prefs) -> String {
         let one = |device: Device| {
             let face = self.of(device).face(device);
             let name = device.name();
             match face.number {
                 Number::Percent(p) if face.bolt => format!("{name} {p}%, charging"),
                 Number::Percent(p) => format!("{name} {p}%"),
-                Number::None => format!("{name} charging"),
-                Number::Dash => match self.of(device).last {
+                Number::None if face.bolt => format!("{name} charging"),
+                Number::Word(_) | Number::None => match self.of(device).last {
                     Some(last) => format!("{name} off, last {last}%"),
                     None => format!("{name} off"),
                 },
             }
         };
-        Device::ALL.map(one).join("\n")
+        prefs.shown().into_iter().map(one).collect::<Vec<_>>().join("\n")
     }
 
     /// Whatever can't be read, such as something a later version wrote, is left out and the rest still counts.

@@ -1,18 +1,22 @@
-//! The popup: two rings, or the small menu behind the other mouse button.
+//! The popup: two rings, or the small menu behind the other mouse button. The settings are in `settings`.
 
 use crate::reader::{self, Reader};
-use charge::{Device, NAME, keep::{Face, Number}, ring};
-use eframe::egui::{self, Align2, Color32, CornerRadius, Id, Key, Painter, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use charge::{Device, NAME, icons::Icon, keep::{Face, Number}, ring};
+use eframe::egui::{self, Align2, Color32, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
     look::{self, BLUE, GREEN, QUIET, RED, ROOM, TEXT, WIDTH, bold, medium, white},
     motion, paint,
     platform::{self, Event, Window},
 };
 use std::{
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
+mod parts;
+mod settings;
+#[cfg(test)]
+mod pictures;
 #[cfg(test)]
 mod tests;
 
@@ -29,12 +33,13 @@ pub enum Page {
 pub fn window_size(page: Page) -> Vec2 {
     let height = match page {
         Page::Rings => 164.0,
-        Page::Menu => 2.0 * MARGIN + 2.0 * ROW,
+        Page::Menu => 2.0 * MARGIN + 3.0 * ROW,
     };
     vec2(WIDTH, height) + Vec2::splat(2.0 * ROOM)
 }
 
 pub struct App {
+    ctx: egui::Context,
     window: Window,
     reader: Reader,
     events: mpsc::Receiver<Event>,
@@ -48,6 +53,9 @@ pub struct App {
     opened: Instant,
     had_focus: bool,
     size: Vec2,
+    settings: Option<settings::Settings>,
+    /// A few words at the bottom of the settings, whether they're bad news, and since when.
+    toast: Option<(String, bool, Instant)>,
 }
 
 impl App {
@@ -63,7 +71,7 @@ impl App {
             let _ = tell.send(event);
             waker.request_repaint();
         });
-        let mut app = Self::with(window, reader, events);
+        let mut app = Self::with(cc.egui_ctx.clone(), window, reader, events);
         if quietly {
             app.waiting = true;
             window.hide_once_drawn();
@@ -72,12 +80,15 @@ impl App {
             motion::settle(false);
             app.unseen = false;
             motion::begin(&cc.egui_ctx, opening());
+            // Windows may have given the focus to nobody.
+            platform::watch();
+            motion::begin(&cc.egui_ctx, filling());
         }
         app
     }
 
-    fn with(window: Window, reader: Reader, events: mpsc::Receiver<Event>) -> Self {
-        Self { window, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO }
+    fn with(ctx: egui::Context, window: Window, reader: Reader, events: mpsc::Receiver<Event>) -> Self {
+        Self { ctx, window, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None }
     }
 
     fn take_events(&mut self, ctx: &egui::Context) {
@@ -104,13 +115,30 @@ impl App {
                 Event::Shown => {
                     self.unseen = false;
                     motion::begin(ctx, opening());
+                    motion::begin(ctx, filling());
                 }
+                Event::Beside if self.settings.is_some() => {}
+                Event::Beside => self.close(),
+                Event::Closed => self.had_focus = false,
+                Event::Middle | Event::Locked | Event::Due => {}
             }
         }
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close();
+        }
+        if self.settings.is_some() {
+            self.draw_settings(ui);
+            if self.settings.is_some() {
+                let size = (settings::SETTINGS * ctx.pixels_per_point()).round();
+                self.window.centre((size.x as i32, size.y as i32));
+            }
+            return;
+        }
         let sheet = Rect::from_min_size(Pos2::ZERO, window_size(self.page)).shrink(ROOM);
         let (focused, escape, beside) = ctx.input(|i| {
             let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
@@ -118,7 +146,10 @@ impl App {
         });
         // Clicking anywhere else closes it, on the shadow too.
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
-        self.had_focus |= focused;
+        if focused && !self.had_focus {
+            self.had_focus = true;
+            platform::has_focus();
+        }
         if escape || beside || left {
             self.close();
         }
@@ -134,10 +165,14 @@ impl App {
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
             match self.page {
-                Page::Rings => self.rings(ui, sheet, open),
+                Page::Rings => self.rings(ui, sheet, if self.unseen { [0.0; 2] } else { filled(&ctx) }),
                 Page::Menu => self.menu(ui, sheet),
             }
         });
+        if self.settings.is_some() {
+            // It becomes another window from the next frame on.
+            return;
+        }
         let size = (window_size(self.page) * ctx.pixels_per_point()).round();
         if size != self.size {
             self.size = size;
@@ -150,27 +185,60 @@ impl App {
 
     fn close(&mut self) {
         self.had_focus = false;
-        self.window.hide();
+        if self.settings.take().is_some() {
+            self.toast = None;
+            self.window.gather();
+            self.page = Page::Rings;
+        } else {
+            self.window.hide();
+        }
     }
 
-    fn rings(&mut self, ui: &mut egui::Ui, sheet: Rect, open: f32) {
-        let faces = {
+    fn open_settings(&mut self, section: settings::Section) {
+        self.settings = Some(settings::Settings::at(section));
+        self.toast = None;
+        self.along = platform::starts_with_windows();
+        motion::begin(&self.ctx, filling());
+        self.window.spread();
+        self.size = Vec2::ZERO;
+        self.ctx.request_repaint();
+    }
+
+    fn rings(&mut self, ui: &mut egui::Ui, sheet: Rect, open: [f32; 2]) {
+        let prefs = self.reader.prefs.lock().unwrap().clone();
+        let faces: Vec<_> = {
             let kept = self.reader.kept.lock().unwrap();
-            Device::ALL.map(|device| (device, kept.of(device).face(device), kept.of(device).more(reader::clock())))
+            let one = |device: Device| {
+                let known = kept.of(device);
+                let (mut face, mut more) = (known.face(device), known.more(device, reader::clock()));
+                // The other way round: the time is there, and the name comes when it's pointed at.
+                if prefs.time_left
+                    && known.hours().is_some()
+                    && let Some(more) = &mut more
+                {
+                    std::mem::swap(&mut face.line, more);
+                }
+                (device, face, more)
+            };
+            prefs.shown().into_iter().map(one).collect()
         };
-        for ((device, face, more), side) in faces.into_iter().zip([-1.0, 1.0]) {
-            one(ui, device, &face, more.as_deref(), sheet.center_top() + vec2(side * 69.5, 0.0), open);
+        let sides: &[f32] = if faces.len() == 1 { &[0.0] } else { &[-1.0, 1.0] };
+        for (((device, face, more), side), open) in faces.into_iter().zip(sides).zip(open) {
+            one(ui, device, &face, more.as_deref(), sheet.center_top() + vec2(side * 69.5, 0.0), open, (prefs.amber, prefs.red));
         }
     }
 
     fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let row = |at: f32| Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at * ROW), vec2(WIDTH - 2.0 * MARGIN, ROW));
         let words = if self.problem { "Windows refused that" } else { "Start with Windows" };
-        if option(ui, row(0.0), words, Some(self.along)) {
-            self.problem = platform::set_starts_with_windows(!self.along).is_err();
-            self.along = platform::starts_with_windows();
+        if option(ui, row(0.0), (Icon::Sliders, parts::GREY), "Settings", None) {
+            return self.open_settings(settings::Section::Devices);
         }
-        if option(ui, row(1.0), &format!("Quit {NAME}"), None) {
+        if option(ui, row(1.0), (Icon::Windows, BLUE), words, Some(self.along)) {
+            self.problem = false;
+            self.flip_along();
+        }
+        if option(ui, row(2.0), (Icon::Power, RED), &format!("Quit {NAME}"), None) {
             self.window.hide();
             platform::leave();
         }
@@ -192,26 +260,58 @@ impl eframe::App for App {
     }
 }
 
+/// How many a ring is made of when it's only dots.
+const DOTS: usize = 28;
+
 fn opening() -> Id {
     Id::unique("opening")
 }
 
-fn colour(percent: u8) -> Color32 {
-    let [r, g, b] = ring::tone(percent);
-    Color32::from_rgb(r, g, b)
+/// How long a ring takes to fill when it comes into view. The second starts a little later.
+const FILLING: f32 = 0.5;
+const LATER: f32 = 0.07;
+
+fn filling() -> Id {
+    Id::unique("filling")
 }
 
-/// A device: its ring with a drawing inside, how full it is, and its name, or `more` while it's pointed at. `top` is the middle
-/// of its column.
-fn one(ui: &egui::Ui, device: Device, face: &Face, more: Option<&str>, top: Pos2, open: f32) {
+/// How far each of the two is with that, from 0 to 1.
+fn filled(ctx: &egui::Context) -> [f32; 2] {
+    motion::run(ctx, filling(), FILLING + LATER).map_or([1.0; 2], |gone| [0.0, LATER].map(|late| motion::ease((gone - late) / FILLING)))
+}
+
+/// It goes over into the next colour instead of jumping to it.
+fn colour(ctx: &egui::Context, device: Device, percent: u8, turns: (u8, u8)) -> Color32 {
+    let base = |percent: u8| {
+        let [r, g, b] = ring::tone(percent, turns);
+        Color32::from_rgb(r, g, b)
+    };
+    let amber = motion::turn(ctx, Id::unique(("amber", device.name())), percent < turns.0, motion::SMOOTH);
+    let red = motion::turn(ctx, Id::unique(("red", device.name())), percent < turns.1, motion::SMOOTH);
+    base(100).lerp_to_gamma(base(turns.0 - 1), amber).lerp_to_gamma(base(0), red)
+}
+
+/// A ring with the device's drawing inside, and how full it is below.
+fn dial(ui: &egui::Ui, device: Device, face: &Face, centre: Pos2, open: f32, turns: (u8, u8)) {
     let (ctx, painter) = (ui.ctx(), ui.painter());
-    let centre = top + vec2(0.0, 58.5);
     let id = |what: &'static str| Id::unique((what, device.name()));
-    paint::circle(painter, centre, 33.0, 6.0, white(28));
+    // Only dots are left of the ring while there's nothing to fill it with, so it can't be taken for an empty battery.
+    let dotted = motion::turn(ctx, id("dotted"), matches!(face.number, Number::Word(_)), motion::QUICK);
+    if dotted < 1.0 {
+        paint::circle(painter, centre, 33.0, 6.0, white(28).gamma_multiply(1.0 - dotted));
+    }
+    if dotted > 0.0 {
+        for dot in 0..DOTS {
+            painter.circle_filled(centre + 33.0 * egui::Vec2::angled(std::f32::consts::TAU * dot as f32 / DOTS as f32), 1.6, white(56).gamma_multiply(dotted));
+        }
+    }
     // It goes on from where it was when a new level comes in, and empties when the device goes away.
-    let full = motion::follow(ctx, id("full"), f32::from(face.ring.unwrap_or(0)) / 100.0, motion::SMOOTH) * open;
+    let full = motion::follow(ctx, id("full"), f32::from(face.ring.unwrap_or(0)) / 100.0, 2.0 * motion::SMOOTH) * open;
+    // While it empties it keeps the colour it had.
+    let level = face.ring.unwrap_or_else(|| ctx.data(|d| d.get_temp(id("level"))).unwrap_or(100));
+    ctx.data_mut(|d| d.insert_temp(id("level"), level));
+    let tone = colour(ctx, device, level, turns);
     if full > 0.004 {
-        let tone = colour(face.ring.unwrap_or(100));
         if full >= 0.995 {
             paint::circle(painter, centre, 33.0, 6.0, tone);
         } else {
@@ -225,30 +325,43 @@ fn one(ui: &egui::Ui, device: Device, face: &Face, more: Option<&str>, top: Pos2
         Device::Headset => headset(painter, centre, ink),
     }
 
-    let line = top.y + 121.0;
+    let line = centre.y + 62.5;
     let text = match face.number {
-        Number::Percent(p) => format!("{p}%"),
-        Number::Dash => "–".into(),
+        // It counts along with the ring.
+        Number::Percent(p) => format!("{}%", if (full * 100.0 - f32::from(p)).abs() < 0.5 { p } else { (full * 100.0).round() as u8 }),
+        Number::Word(word) => word.into(),
         Number::None => String::new(),
     };
-    let galley = painter.layout_no_wrap(text, bold(19.0), if face.number == Number::Dash { QUIET } else { TEXT });
-    let (wide, bolt_wide) = (galley.size().x, if face.bolt { 10.0 } else { 0.0 });
-    let gap = if face.bolt && wide > 0.0 { 5.0 } else { 0.0 };
-    let start = top.x - (wide + gap + bolt_wide) / 2.0;
+    let galley = painter.layout_no_wrap(text, bold(19.0), if matches!(face.number, Number::Word(_)) { QUIET } else { TEXT });
+    // It makes room for itself.
+    let charging = motion::turn(ctx, id("bolt"), face.bolt, motion::SMOOTH);
+    let (wide, bolt_wide) = (galley.size().x, 10.0 * charging);
+    let gap = if wide > 0.0 { 5.0 * charging } else { 0.0 };
+    let start = centre.x - (wide + gap + bolt_wide) / 2.0;
     painter.galley(pos2(motion::near(ctx, start), motion::near(ctx, line - galley.size().y / 2.0)), galley, TEXT);
-    if face.bolt {
-        bolt(painter, pos2(start + wide + gap + bolt_wide / 2.0, line), face.ring.map_or(GREEN, colour));
+    if charging > 0.0 {
+        bolt(painter, pos2(start + wide + gap + bolt_wide / 2.0, line), charging, if face.ring.is_some() { tone } else { GREEN });
     }
+}
+
+/// A device: its ring, how full it is, and its name, or `more` while it's pointed at. `top` is the middle
+/// of its column.
+fn one(ui: &egui::Ui, device: Device, face: &Face, more: Option<&str>, top: Pos2, open: f32, turns: (u8, u8)) {
+    let ctx = ui.ctx();
+    dial(ui, device, face, top + vec2(0.0, 58.5), open, turns);
+    let id = |what: &'static str| Id::unique((what, device.name()));
     let place = Rect::from_center_size(top + vec2(0.0, 82.0), vec2(139.0, 164.0));
     let column = ui.interact(place, id("column"), Sense::hover());
     // One goes before the other comes, so they never cross.
     let turned = motion::turn(ctx, id("more"), more.is_some() && column.hovered(), motion::QUICK);
     let words = more.filter(|_| turned > 0.5).unwrap_or(&face.line);
-    painter.text(pos2(top.x, top.y + 141.0), Align2::CENTER_CENTER, words, medium(12.5), QUIET.gamma_multiply((2.0 * turned - 1.0).abs()));
+    ui.painter().text(pos2(top.x, top.y + 141.0), Align2::CENTER_CENTER, words, medium(12.5), QUIET.gamma_multiply((2.0 * turned - 1.0).abs()));
     // For screen readers, which can't see a ring.
     let said = match face.number {
         Number::Percent(p) => format!("{} {p}%{}", device.name(), if face.bolt { ", charging" } else { "" }),
-        _ => format!("{}: {}", device.name(), face.line),
+        Number::Word(word) if face.line == device.name() => format!("{}: {word}", device.name()),
+        Number::Word(word) => format!("{}: {word} {}", device.name(), face.line),
+        Number::None => format!("{}: {}", device.name(), face.line),
     };
     let said = more.map_or(said.clone(), |more| format!("{said}, {more}"));
     column.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
@@ -271,47 +384,29 @@ fn headset(painter: &Painter, at: Pos2, ink: Color32) {
     }
 }
 
-fn bolt(painter: &Painter, at: Pos2, colour: Color32) {
+fn bolt(painter: &Painter, at: Pos2, size: f32, colour: Color32) {
     // Two halves that meet in the middle, as only shapes without dents can be filled.
-    let half = |sign: f32| [(1.2, -7.0), (-4.4, 1.0), (-0.2, 1.0), (0.9, -0.9)].map(|(x, y)| at + sign * vec2(x, y)).to_vec();
+    let half = |sign: f32| [(1.2, -7.0), (-4.4, 1.0), (-0.2, 1.0), (0.9, -0.9)].map(|(x, y)| at + sign * size * vec2(x, y)).to_vec();
     for sign in [1.0, -1.0] {
         painter.add(egui::Shape::convex_polygon(half(sign), colour, egui::Stroke::NONE));
     }
 }
 
 /// A row of the menu: a coloured tile with a drawing, words, and a switch if it's something that's on or off.
-fn option(ui: &mut egui::Ui, rect: Rect, words: &str, on: Option<bool>) -> bool {
-    let id = Id::unique(("option", on.is_some()));
+fn option(ui: &mut egui::Ui, rect: Rect, (icon, tile): (Icon, Color32), words: &str, on: Option<bool>) -> bool {
+    let id = Id::unique(("option", icon));
     let answer = ui.interact(rect, id, Sense::click());
     answer.widget_info(|| match on {
         Some(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words),
         None => egui::WidgetInfo::labeled(egui::Role::Button, true, words),
     });
     let (ctx, painter) = (ui.ctx(), ui.painter());
-    // It grows from the middle.
-    let lit = motion::turn(ctx, id.with("lit"), answer.hovered() || answer.has_focus(), motion::QUICK);
-    if lit > 0.0 {
-        let grown = Rect::from_center_size(rect.center(), rect.size() * vec2(0.9 + 0.1 * lit, 0.8 + 0.2 * lit));
-        painter.rect_filled(grown, CornerRadius::same(10), white(16).gamma_multiply(lit));
-    }
-    let tile = Rect::from_center_size(rect.left_center() + vec2(8.0 + 13.0, 0.0), Vec2::splat(26.0));
-    painter.rect_filled(tile, CornerRadius::same(7), if on.is_some() { BLUE } else { RED });
-    if on.is_some() {
-        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            painter.rect_filled(Rect::from_center_size(tile.center() + 3.25 * vec2(x, y), Vec2::splat(5.5)), CornerRadius::same(1), Color32::WHITE);
-        }
-    } else {
-        let centre = tile.center() + vec2(0.0, 0.5);
-        paint::line(painter, &paint::arc(centre, 5.75, 0.12, 0.88), false, 1.75, Color32::WHITE);
-        paint::line(painter, &[centre + vec2(0.0, -6.75), centre + vec2(0.0, -1.5)], false, 1.75, Color32::WHITE);
-    }
-    painter.text(pos2(tile.max.x + 11.0, rect.center().y), Align2::LEFT_CENTER, words, medium(14.0), TEXT);
+    parts::glow(painter, rect, 10.0, 16, parts::near(ctx, &answer));
+    parts::focused(painter, rect, 10.0, &answer);
+    parts::badge(painter, rect.left_center() + vec2(21.0, 0.0), icon, tile, 26.0);
+    painter.text(pos2(rect.left() + 45.0, rect.center().y), Align2::LEFT_CENTER, words, medium(14.0), TEXT);
     if let Some(on) = on {
-        let at = motion::turn(ctx, id.with("on"), on, motion::QUICK);
-        let track = Rect::from_center_size(rect.right_center() - vec2(8.0 + 17.0, 0.0), vec2(34.0, 20.0));
-        painter.rect_filled(track, CornerRadius::same(10), white(38).lerp_to_gamma(BLUE, at));
-        painter.circle_filled(pos2(egui::lerp(track.min.x + 10.0..=track.max.x - 10.0, at), track.center().y), 8.0, Color32::WHITE);
+        parts::toggle(ui, rect.right_center() - vec2(25.0, 0.0), id, on);
     }
     answer.clicked()
 }
-

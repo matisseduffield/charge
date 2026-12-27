@@ -18,7 +18,7 @@ fn inside(x: f32, y: f32) -> bool {
 fn draw(size: usize) -> RgbaImage {
     // Small ones have no room to spare, nor for the bolt.
     let small = size <= 24;
-    let ring = charge::ring::ring(size, Some(76), if small { 0.12 } else { 0.17 }, if small { 0.15 } else { 0.095 });
+    let ring = charge::ring::ring(size, Some(76), if small { 0.12 } else { 0.17 }, if small { 0.15 } else { 0.095 }, charge::ring::USUAL);
     RgbaImage::from_fn(size as u32, size as u32, |px, py| {
         let (mut tile, mut bolt) = (0, 0);
         for i in 0..64 {

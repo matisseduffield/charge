@@ -80,20 +80,15 @@ pub fn battery(line: &mut dyn Line, device: u8) -> Result<Reading, Fault> {
     }
     if let Some(at) = place(line, device, VOLTAGE)? {
         let [high, low, flags, ..] = question(line, device, at, 0, &[])?;
-        // The charger lifts the voltage, which would read as fuller than it is.
-        if flags & 0x80 != 0 {
-            return Ok(Reading::Filling);
-        }
-        return Ok(Reading::Level { percent: from_voltage(u16::from_be_bytes([high, low])), charging: false });
+        return Ok(Reading::Level { percent: from_voltage(u16::from_be_bytes([high, low])), charging: flags & 0x80 != 0 });
     }
     Err(Fault::Unknown)
 }
 
-/// Straight lines between the resting voltages of a small lithium battery, every 5 percent. `tools/curve.py` works them out.
+/// Straight lines between points measured on batteries like this one.
 pub fn from_voltage(millivolts: u16) -> u8 {
-    const POINTS: [(u16, u8); 21] = [
-        (4200, 100), (4135, 95), (4086, 90), (4044, 85), (4007, 80), (3973, 75), (3942, 70), (3914, 65), (3887, 60), (3863, 55), (3841, 50),
-        (3820, 45), (3802, 40), (3784, 35), (3768, 30), (3751, 25), (3733, 20), (3709, 15), (3673, 10), (3614, 5), (3500, 0),
+    const POINTS: [(u16, u8); 13] = [
+        (4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50), (3778, 40), (3751, 30), (3717, 20), (3671, 10), (3646, 5), (3579, 2), (3500, 0),
     ];
     if millivolts >= POINTS[0].0 {
         return 100;

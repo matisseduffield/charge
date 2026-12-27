@@ -1,11 +1,15 @@
 //! Everything about batteries that can be tested without a window or a real device.
 
+pub mod disk;
 pub mod headset;
+pub mod icons;
 pub mod keep;
 pub mod line;
 pub mod mouse;
+pub mod prefs;
 pub mod ring;
 pub mod seen;
+pub mod sounds;
 
 pub const NAME: &str = "Charge";
 
@@ -36,6 +40,14 @@ impl Device {
         match self {
             Self::Mouse => "Mouse",
             Self::Headset => "Headset",
+        }
+    }
+
+    /// The one Charge knows how to ask.
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::Mouse => "G Pro X Superlight",
+            Self::Headset => "Cloud Alpha Wireless",
         }
     }
 }

@@ -1,0 +1,139 @@
+//! What can be chosen in the settings.
+
+use crate::{Device, disk};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// How the icon on the taskbar looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Style {
+    #[default]
+    Ring,
+    /// The mouse around the headset.
+    Both,
+    Battery,
+}
+
+impl Style {
+    pub const ALL: [Self; 3] = [Self::Ring, Self::Both, Self::Battery];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ring => "Ring",
+            Self::Both => "Both",
+            Self::Battery => "Battery",
+        }
+    }
+}
+
+/// Whose level the icon shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Follow {
+    #[default]
+    Lowest,
+    Mouse,
+    Headset,
+}
+
+impl Follow {
+    pub const ALL: [Self; 3] = [Self::Lowest, Self::Mouse, Self::Headset];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Lowest => "Lowest",
+            Self::Mouse => "Mouse",
+            Self::Headset => "Headset",
+        }
+    }
+}
+
+pub const LOWS: [u8; 4] = [10, 15, 20, 30];
+/// Minutes.
+pub const EVERY: [u64; 3] = [1, 5, 15];
+pub const AMBERS: [u8; 3] = [30, 40, 50];
+pub const REDS: [u8; 3] = [10, 15, 20];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prefs {
+    pub mouse: bool,
+    pub headset: bool,
+    /// Whether the hours that are left are there without pointing at anything.
+    pub time_left: bool,
+    /// Minutes between two times of asking.
+    pub every: u64,
+    pub style: Style,
+    pub follow: Follow,
+    /// Amber below this, and red below that.
+    pub amber: u8,
+    pub red: u8,
+    /// Whether a message comes when one is low, and at how much.
+    pub low: bool,
+    pub low_at: u8,
+    /// Another one when it's nearly empty.
+    pub again: bool,
+    /// One when the mouse is full.
+    pub full: bool,
+    /// For messages, and for switches in the settings.
+    pub sound: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { mouse: true, headset: true, time_left: false, every: 5, style: Style::Ring, follow: Follow::Lowest, amber: 50, red: 20, low: true, low_at: 15, again: false, full: false, sound: false }
+    }
+}
+
+impl Prefs {
+    pub fn shows(&self, device: Device) -> bool {
+        match device {
+            Device::Mouse => self.mouse,
+            Device::Headset => self.headset,
+        }
+    }
+
+    /// One of the two always stays.
+    pub fn flip(&mut self, device: Device) {
+        let (this, other) = match device {
+            Device::Mouse => (&mut self.mouse, &mut self.headset),
+            Device::Headset => (&mut self.headset, &mut self.mouse),
+        };
+        *this ^= true;
+        *other |= !*this;
+    }
+
+    pub fn shown(&self) -> Vec<Device> {
+        Device::ALL.into_iter().filter(|device| self.shows(*device)).collect()
+    }
+
+    /// Whatever can't be read is as if it had never been chosen, and the rest still counts.
+    pub fn load(path: &Path) -> Self {
+        let usual = Self::default();
+        let Some(all) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return usual };
+        fn read<T: serde::de::DeserializeOwned>(all: &serde_json::Value, name: &str, usual: T) -> T {
+            all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(usual)
+        }
+        fn one_of<T: serde::de::DeserializeOwned + PartialEq + Copy>(all: &serde_json::Value, name: &str, of: &[T], usual: T) -> T {
+            Some(read(all, name, usual)).filter(|found| of.contains(found)).unwrap_or(usual)
+        }
+        let mouse = read(&all, "mouse", usual.mouse);
+        Self {
+            mouse,
+            headset: read(&all, "headset", usual.headset) || !mouse,
+            time_left: read(&all, "time_left", usual.time_left),
+            every: one_of(&all, "every", &EVERY, usual.every),
+            style: read(&all, "style", usual.style),
+            follow: read(&all, "follow", usual.follow),
+            amber: one_of(&all, "amber", &AMBERS, usual.amber),
+            red: one_of(&all, "red", &REDS, usual.red),
+            low: read(&all, "low", usual.low),
+            low_at: one_of(&all, "low_at", &LOWS, usual.low_at),
+            again: read(&all, "again", usual.again),
+            full: read(&all, "full", usual.full),
+            sound: read(&all, "sound", usual.sound),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        disk::write(path, &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
+    }
+}
