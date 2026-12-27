@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/banner.webp" alt="Charge: mouse and headset battery on your taskbar"></p>
 
-<p align="center"><b><a href="https://github.com/matisseduffield/charge/releases/latest/download/Charge.exe">Download for Windows</a></b><br>
+<p align="center"><a href="https://github.com/matisseduffield/charge/releases/latest/download/Charge.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
 <sub>One small program. No installer, no account, nothing online.</sub></p>
 
 - **At a glance.** The ring on the taskbar shows whichever is lower: green, amber under 50%, red under 20%.
@@ -15,7 +15,7 @@
 | Mouse | Logitech G Pro X Superlight and Superlight 2 |
 | Headset | HyperX Cloud Alpha Wireless |
 
-<p align="center"><img src="docs/settings.png" width="760" alt="Charge's settings"></p>
+<p align="center"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 
@@ -26,3 +26,14 @@ With Rust 1.95 or newer: `cargo build --release`. More in the [notes](docs/notes
 ## Licence
 
 [MIT](LICENSE). Other people's code is listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+
+<br>
+
+<p align="center"><sub>More small apps for the taskbar</sub><br>
+<a href="https://github.com/matisseduffield/stash"><img src="https://raw.githubusercontent.com/matisseduffield/stash/main/assets/icon.png" width="48" title="Stash" alt="Stash: passwords and codes"></a>
+<a href="https://github.com/matisseduffield/mixer"><img src="https://raw.githubusercontent.com/matisseduffield/mixer/main/assets/icon.png" width="48" title="Mixer" alt="Mixer: volume for each app"></a>
+<a href="https://github.com/matisseduffield/swap"><img src="https://raw.githubusercontent.com/matisseduffield/swap/main/assets/icon.png" width="48" title="Swap" alt="Swap: Steam accounts"></a>
+<a href="https://github.com/matisseduffield/clips"><img src="https://raw.githubusercontent.com/matisseduffield/clips/main/assets/icon.png" width="48" title="Clips" alt="Clips: clipboard history"></a>
+<a href="https://github.com/matisseduffield/scenes"><img src="https://raw.githubusercontent.com/matisseduffield/scenes/main/assets/icon.png" width="48" title="Scenes" alt="Scenes: sound, screens and apps"></a>
+<a href="https://github.com/matisseduffield/tidy"><img src="https://raw.githubusercontent.com/matisseduffield/tidy/main/assets/icon.png" width="48" title="Tidy" alt="Tidy: drives and startup"></a>
+<a href="https://github.com/matisseduffield/snap"><img src="https://raw.githubusercontent.com/matisseduffield/snap/main/assets/icon.png" width="48" title="Snap" alt="Snap: screenshots"></a></p>
