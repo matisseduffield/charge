@@ -38,6 +38,7 @@ impl Reader {
         let asked = reader.asked.clone();
         std::thread::spawn(move || {
             show_icon(&kept.lock().unwrap(), &prefs.lock().unwrap());
+            let mut written = kept.lock().unwrap().clone();
             loop {
                 let chosen = prefs.lock().unwrap().clone();
                 let readings = read(&chosen);
@@ -58,14 +59,12 @@ impl Reader {
                     if (now.level(&chosen), now.words(&chosen)) != (before.level(&chosen), before.words(&chosen)) {
                         show_icon(&now, &chosen);
                     }
-                    drop(chosen);
-                    // Only what's worth keeping: that something was asked at all isn't.
-                    let _ = now.save(&file);
                 }
                 // The settings say when it was asked, and nothing is drawn while there's no window.
                 if first || now != before || platform::is_open() {
                     changed();
                 }
+                write_down(&now, &mut written, &file);
                 for (device, reading, what) in news {
                     if let Reading::Level { percent, .. } = reading {
                         tell(device, percent, what, &chosen);
@@ -92,10 +91,6 @@ impl Reader {
         Some(self.asked.load(Relaxed)).filter(|at| *at > 0)
     }
 
-    pub fn save(&self) {
-        let _ = self.kept.lock().unwrap().save(&self.file);
-    }
-
     /// Something else was chosen in the settings.
     pub fn choose(&self, change: impl FnOnce(&mut Prefs)) -> Result<(), String> {
         let (before, chosen) = {
@@ -116,6 +111,14 @@ impl Reader {
     pub fn still(file: PathBuf, kept: Kept) -> (Self, mpsc::Receiver<()>) {
         let (wake, woken) = mpsc::channel();
         (Self { kept: Arc::new(Mutex::new(kept)), prefs: Arc::new(Mutex::new(Prefs::load(&choices(&file)))), file, asked: Arc::new(AtomicU64::new(clock())), wake }, woken)
+    }
+}
+
+/// If there's anything new, such as a level or where the popup was opened. Only the thread that asks does this, as two that write the
+/// same file at once get in each other's way. What couldn't be written is tried again after the next check.
+fn write_down(now: &Kept, written: &mut Kept, file: &Path) {
+    if now != written && now.save(file).is_ok() {
+        written.clone_from(now);
     }
 }
 
@@ -180,4 +183,33 @@ fn read(prefs: &Prefs) -> [Option<Reading>; 2] {
         level => Reading::Level { percent: level.trim_end_matches('+').parse().unwrap_or(0), charging: level.ends_with('+') },
     });
     [prefs.mouse, prefs.headset].map(|shown| words.next().or(Some(Reading::Missing)).filter(|_| shown))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_new_is_written_down_once() {
+        let folder = std::env::temp_dir().join(format!("charge-written-{}", std::process::id()));
+        let file = folder.join("charge.json");
+        let mut written = Kept::default();
+        write_down(&Kept::default(), &mut written, &file);
+        assert!(!file.exists(), "there's nothing to write yet");
+        // Only the place has changed, and no level.
+        let now = Kept { anchor: Some((10, 20)), ..Default::default() };
+        write_down(&now, &mut written, &file);
+        assert_eq!(Kept::load(&file), now);
+        std::fs::remove_file(&file).unwrap();
+        write_down(&now, &mut written, &file);
+        assert!(!file.exists(), "it was written already");
+        // A folder of that name is in the way. Once it's gone, the same is written after all.
+        std::fs::create_dir(&file).unwrap();
+        let now = Kept { anchor: Some((30, 40)), ..Default::default() };
+        write_down(&now, &mut written, &file);
+        std::fs::remove_dir(&file).unwrap();
+        write_down(&now, &mut written, &file);
+        assert_eq!(Kept::load(&file), now);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

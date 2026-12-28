@@ -282,3 +282,73 @@ fn half_of_the_choices_are_better_than_none() {
     assert_eq!(Prefs::load(&file), Prefs::default());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn a_late_answer_is_not_taken_for_the_next_ones() {
+    // It was slow to wake up, so both times it was asked for a feature it doesn't have get an answer, one right after the other.
+    let mut first = true;
+    let mut speak = a_mouse(0x1000, [55, 50, 0]);
+    let mut slow = Pretend::new(move |q: &[u8]| {
+        if std::mem::take(&mut first) {
+            return vec![];
+        }
+        let ours = speak(q);
+        if q[2] == 0 && [q[4], q[5]] == [0x10, 0x04] { [ours.clone(), ours].concat() } else { ours }
+    });
+    assert_eq!(mouse::battery(&mut slow, 1), Ok(Reading::Level { percent: 55, charging: false }));
+}
+
+#[test]
+fn a_short_charge_starts_the_time_left_over() {
+    let mut kept = Kept::default();
+    let headset = &mut kept.headset;
+    let mut when = 1000;
+    let mut hour_at = |headset: &mut Known, percent| {
+        for _ in 0..12 {
+            headset.hear(level(percent), when, &Prefs::default());
+            when += 300;
+        }
+    };
+    for percent in (38..=50).rev() {
+        hour_at(headset, percent);
+    }
+    assert!(headset.hours().is_some());
+    // The headset doesn't say how far it is meanwhile. Afterwards it's a new discharge, however little went in.
+    headset.hear(Reading::Filling, 50_000, &Prefs::default());
+    headset.hear(level(40), 50_300, &Prefs::default());
+    assert_eq!(headset.hours(), None);
+}
+
+/// Opens a file the way a virus scanner may, so that nobody else can touch it, and lets go of it after a moment.
+fn hold(file: &std::path::Path) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    })
+}
+
+#[test]
+fn a_file_that_is_held_for_a_moment_is_waited_for() {
+    let folder = std::env::temp_dir().join(format!("charge-held-{}", std::process::id()));
+    let (levels, choices) = (folder.join("charge.json"), folder.join("settings.json"));
+    let mut kept = Kept::default();
+    kept.mouse.last = Some(12);
+    let mine = Prefs { low_at: 30, ..Default::default() };
+    kept.save(&levels).unwrap();
+    mine.save(&choices).unwrap();
+    // Otherwise the next thing that's written would be the usual ones, over what was chosen.
+    let held = hold(&choices);
+    assert_eq!(Prefs::load(&choices), mine);
+    held.join().unwrap();
+    let held = hold(&levels);
+    assert_eq!(Kept::load(&levels), kept);
+    held.join().unwrap();
+    kept.mouse.last = Some(11);
+    let held = hold(&levels);
+    kept.save(&levels).unwrap();
+    held.join().unwrap();
+    assert_eq!(Kept::load(&levels), kept);
+    std::fs::remove_dir_all(folder).unwrap();
+}

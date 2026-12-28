@@ -102,15 +102,9 @@ impl App {
                     if menu {
                         self.along = platform::starts_with_windows();
                     }
+                    // Written down along with the levels.
+                    self.reader.kept.lock().unwrap().anchor = platform::anchor();
                     self.reader.ask_again();
-                    let moved = {
-                        let mut kept = self.reader.kept.lock().unwrap();
-                        let here = platform::anchor();
-                        std::mem::replace(&mut kept.anchor, here) != here
-                    };
-                    if moved {
-                        self.reader.save();
-                    }
                 }
                 Event::Shown => {
                     self.unseen = false;
@@ -152,6 +146,9 @@ impl App {
         }
         if escape || beside || left {
             self.close();
+        } else if !focused && self.had_focus {
+            // Too soon to tell: opening it can move the focus about. Nothing else would make it look again.
+            ctx.request_repaint_after(Duration::from_millis(260).saturating_sub(self.opened.elapsed()));
         }
         // How far along opening it is, from 0 to 1.
         let open = if self.unseen {

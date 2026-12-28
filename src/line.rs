@@ -11,6 +11,11 @@ pub trait Line {
 /// Sends a question and goes through what comes back until `pick` recognises the answer. `None` if it never comes.
 pub fn ask<T>(line: &mut dyn Line, question: &[u8], wait: Duration, pick: impl Fn(&[u8]) -> Option<T>) -> Result<Option<T>, String> {
     line.send(question)?;
+    listen(line, wait, pick)
+}
+
+/// The same for what's still to come, without asking anything.
+pub fn listen<T>(line: &mut dyn Line, wait: Duration, pick: impl Fn(&[u8]) -> Option<T>) -> Result<Option<T>, String> {
     let until = Instant::now() + wait;
     loop {
         let left = until.saturating_duration_since(Instant::now());

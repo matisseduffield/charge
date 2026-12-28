@@ -2,6 +2,7 @@
 
 use crate::{
     Device, Reading,
+    disk,
     prefs::{Follow, Prefs},
 };
 use serde::{Deserialize, Serialize};
@@ -84,7 +85,11 @@ impl Known {
                     return Some(News::Low);
                 }
             }
-            Reading::Filling => (self.warned, self.last_call) = (false, false),
+            Reading::Filling => {
+                (self.warned, self.last_call) = (false, false);
+                // Whatever level comes next is where the next discharge begins.
+                (self.from, self.on) = (0, 0);
+            }
             Reading::Away | Reading::Busy | Reading::Missing => {}
         }
         None
@@ -225,7 +230,7 @@ impl Kept {
 
     /// Whatever can't be read, such as something a later version wrote, is left out and the rest still counts.
     pub fn load(path: &Path) -> Self {
-        let Some(all) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return Self::default() };
+        let Some(all) = disk::patiently(|| std::fs::read(path)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return Self::default() };
         fn part<T: serde::de::DeserializeOwned + Default>(all: &serde_json::Value, name: &str) -> T {
             all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
         }
@@ -238,12 +243,7 @@ impl Kept {
     }
 
     /// Written beside the old one first, so there's always a whole one.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let fresh = path.with_extension("new");
-        std::fs::write(&fresh, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&fresh, path)
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        disk::write(path, &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
     }
 }

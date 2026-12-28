@@ -108,7 +108,7 @@ impl Prefs {
     /// Whatever can't be read is as if it had never been chosen, and the rest still counts.
     pub fn load(path: &Path) -> Self {
         let usual = Self::default();
-        let Some(all) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return usual };
+        let Some(all) = disk::patiently(|| std::fs::read(path)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return usual };
         fn read<T: serde::de::DeserializeOwned>(all: &serde_json::Value, name: &str, usual: T) -> T {
             all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(usual)
         }

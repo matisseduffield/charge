@@ -15,6 +15,7 @@ pub struct Screen {
     /// Everything drawn, as one box.
     ink: Rect,
     delay: Duration,
+    focused: bool,
     pub paper: Paper,
     folder: std::path::PathBuf,
 }
@@ -39,7 +40,7 @@ impl Screen {
         let (reader, asked) = Reader::still(file, kept);
         let (tell, events) = mpsc::channel();
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
-        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, paper: Paper::default(), folder };
+        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, focused: true, paper: Paper::default(), folder };
         screen.frame(Vec::new());
         screen
     }
@@ -59,8 +60,8 @@ impl Screen {
 
     fn frame(&mut self, events: Vec<E>) {
         self.time += 1.0 / 60.0;
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: true, ..Default::default() };
-        input.viewports.entry(input.viewport_id).or_default().focused = Some(true);
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: self.focused, ..Default::default() };
+        input.viewports.entry(input.viewport_id).or_default().focused = Some(self.focused);
         self.app.take_events(&self.ctx.clone());
         let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
         self.delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
@@ -188,6 +189,18 @@ fn opening_asks_the_devices_again_and_starts_from_empty() {
     s.tell.send(Event::Shown).unwrap();
     s.frame(Vec::new());
     assert!(!s.app.unseen);
+}
+
+/// Two that write the same file at once get in each other's way, so only the thread that asks the devices does.
+#[test]
+fn opening_somewhere_else_leaves_writing_it_down_to_the_reader() {
+    let mut s = Screen::with(level(72), level(38));
+    s.app.reader.kept.lock().unwrap().anchor = Some((-5, -5));
+    while s.asked.try_recv().is_ok() {}
+    s.open(false);
+    assert_ne!(s.app.reader.kept.lock().unwrap().anchor, Some((-5, -5)));
+    assert!(s.asked.try_recv().is_ok(), "it's woken up for it");
+    assert!(!s.folder.join("charge.json").exists());
 }
 
 #[test]
@@ -377,4 +390,20 @@ fn a_popup_without_the_focus_goes_when_someone_clicks_beside_it() {
     s.tell.send(Event::Beside).unwrap();
     s.wait(0.2);
     assert!(s.app.settings.is_some());
+}
+
+/// With Windows' animations off nothing else draws again, and the popup would stay open.
+#[test]
+fn focus_lost_right_after_opening_is_looked_at_again() {
+    let mut s = Screen::with(level(80), level(80));
+    s.open(false);
+    s.app.opened = Instant::now();
+    s.focused = false;
+    for _ in 0..3 {
+        s.frame(vec![E::WindowFocused(false)]);
+    }
+    assert!(s.app.had_focus && s.delay < Duration::from_millis(550), "{:?}", s.delay);
+    s.app.opened -= Duration::from_secs(1);
+    s.frame(Vec::new());
+    assert!(!s.app.had_focus, "it closed");
 }

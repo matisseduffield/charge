@@ -1,6 +1,6 @@
 //! Logitech's HID++ 2.0, as far as the battery goes. Only questions are asked, nothing in the mouse is changed.
 
-use crate::{Reading, line::{Hid, Line, ask}, seen::Seen};
+use crate::{Reading, line::{Hid, Line, ask, listen}, seen::Seen};
 use hidapi::HidApi;
 use std::time::Duration;
 
@@ -44,9 +44,16 @@ fn question(line: &mut dyn Line, device: u8, feature: u8, function: u8, with: &[
         _ => None,
     };
     // Waking up can cost it the first question.
-    for _ in 0..2 {
+    for again in [false, true] {
         match ask(line, &bytes, WAIT, pick).map_err(Fault::Broken)? {
-            Some(Answer::Said(answer)) => return Ok(answer),
+            Some(Answer::Said(answer)) => {
+                // Or it was only slow, and answers both. That it doesn't have one feature looks just like the answer about the
+                // next, so the second has to be out of the way first.
+                if again && feature == 0 && answer[0] == 0 {
+                    listen(line, WAIT, pick).map_err(Fault::Broken)?;
+                }
+                return Ok(answer);
+            }
             Some(Answer::Refused) => return Err(Fault::Unknown),
             Some(Answer::Unreachable) => return Err(Fault::Silent),
             None => {}
