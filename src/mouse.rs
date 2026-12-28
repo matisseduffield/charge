@@ -87,7 +87,8 @@ pub fn battery(line: &mut dyn Line, device: u8) -> Result<Reading, Fault> {
     }
     if let Some(at) = place(line, device, VOLTAGE)? {
         let [high, low, flags, ..] = question(line, device, at, 0, &[])?;
-        return Ok(Reading::Level { percent: from_voltage(u16::from_be_bytes([high, low])), charging: flags & 0x80 != 0 });
+        // The charger lifts the voltage, so meanwhile it says nothing about how full it is.
+        return Ok(if flags & 0x80 != 0 { Reading::Filling } else { Reading::Level { percent: from_voltage(u16::from_be_bytes([high, low])), charging: false } });
     }
     Err(Fault::Unknown)
 }

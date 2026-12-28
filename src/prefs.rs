@@ -107,8 +107,13 @@ impl Prefs {
 
     /// Whatever can't be read is as if it had never been chosen, and the rest still counts.
     pub fn load(path: &Path) -> Self {
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// An error if the file is there but can't be opened.
+    pub fn read(path: &Path) -> std::io::Result<Self> {
         let usual = Self::default();
-        let Some(all) = disk::patiently(|| std::fs::read(path)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return usual };
+        let Some(all) = disk::read(path)? else { return Ok(usual) };
         fn read<T: serde::de::DeserializeOwned>(all: &serde_json::Value, name: &str, usual: T) -> T {
             all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(usual)
         }
@@ -116,7 +121,7 @@ impl Prefs {
             Some(read(all, name, usual)).filter(|found| of.contains(found)).unwrap_or(usual)
         }
         let mouse = read(&all, "mouse", usual.mouse);
-        Self {
+        Ok(Self {
             mouse,
             headset: read(&all, "headset", usual.headset) || !mouse,
             time_left: read(&all, "time_left", usual.time_left),
@@ -130,7 +135,7 @@ impl Prefs {
             again: read(&all, "again", usual.again),
             full: read(&all, "full", usual.full),
             sound: read(&all, "sound", usual.sound),
-        }
+        })
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

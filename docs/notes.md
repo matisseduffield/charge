@@ -24,13 +24,15 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - Logitech G Pro X Superlight, through a Lightspeed receiver (046D: C539, C53A, C547, C54D) or by cable (C094, C09B). `src/mouse.rs`
 - HyperX Cloud Alpha Wireless, through its dongle (03F0:098D). `src/headset.rs`
 
-They're only asked questions; nothing in them is changed. If one isn't found, what was seen instead is written to `Documents\Charge\seen.txt`.
+They're only asked questions; nothing in them is changed. If one isn't found, what was seen instead is written to `Documents\Charge\seen.txt`, wherever Documents is, and only when that
+has changed.
 
 `cargo run --example probe` asks both once, `raw` shows the bare bytes, and `wait 10` keeps asking for ten minutes.
 
 ## Where things are
 
 - The last levels are in `%APPDATA%\Charge\charge.json`, and what was chosen is in `settings.json` beside it. `CHARGE_DIR` puts that somewhere else, for testing.
+  One that can't be understood stays there as `settings.bad` or `charge.bad`. One that can't be opened is never written over: it's tried again every minute.
 - `src/sounds.rs` makes the three sounds. There are no sound files, and messages stay silent during a full-screen game.
 - `popup/` is what Charge shares with Mixer: the icon, placing the popup, starting with Windows, movement, colours, lines and fonts.
 - `Charge.exe --quit` stops the copy that's running, for putting in a new version.
@@ -63,15 +65,15 @@ Font: Inter (SIL Open Font License, see `popup/FONT-LICENSE.txt`).
 The Superlights say how full they are themselves. Some other Logitech mice only give a voltage, and `src/mouse.rs` has a table for those.
 `tools/curve.py` works it out from published data on the usual kind of small battery (Ramadass et al., 2004) with
 [PyBaMM](https://github.com/pybamm-team/PyBaMM). While such a mouse charges, only a bolt is shown: the charger lifts the voltage, so it would
-read as fuller than it is.
+read as fuller than it is. Such a mouse never says that it's full either.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
 
 ## New versions
 
 Off until someone switches on "Tell me about new versions" on the About page. While it's off nothing is ever asked. Switched on it asks
-GitHub right away and then once a day, for one small text beside the newest release, `update.txt`. GitHub sees the name Charge and an
-address, as with any download, and nothing else.
+GitHub right away and then once a day, or again after an hour if it couldn't be reached, for one small text beside the newest release,
+`update.txt`. GitHub sees the name Charge and an address, as with any download, and nothing else.
 
 - `renew/` does the work and has no window code: looking, getting, checking, putting in place. `popup/src/notice.rs` is what's seen: a
   dot on the icon, a badge on the popup's corner, the page it opens, a line in the menu, and the card and switch on the About page.

@@ -16,6 +16,21 @@ pub fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> 
     action()
 }
 
+/// What's in it, or an error if it's there but can't be opened: whoever takes that for nothing would soon write over it. Nothing is
+/// what a file that isn't there has. One that can't be understood stays beside the next one, with `.bad` at the end.
+pub fn read(path: &Path) -> io::Result<Option<serde_json::Value>> {
+    let bytes = match patiently(|| fs::read(path)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read?,
+    };
+    // Some editors put a mark in front.
+    let all = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok().filter(serde_json::Value::is_object);
+    if all.is_none() {
+        let _ = fs::write(path.with_extension("bad"), bytes);
+    }
+    Ok(all)
+}
+
 /// Writes beside the target, flushes, checks, then swaps it in: a crash leaves the old file or the new one, never half of one.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let failed = |e: io::Error| format!("Couldn’t save: {e}");

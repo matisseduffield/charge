@@ -115,7 +115,8 @@ impl App {
 
     fn settings_inside(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let all = Rect::from_min_size(Pos2::ZERO, SETTINGS);
+        // On a low screen the bar leaves less than that.
+        let all = Rect::from_min_size(Pos2::ZERO, vec2(SETTINGS.x, SETTINGS.y.min(ctx.content_rect().height())));
         ui.painter().rect_filled(all, 0.0, look::PANEL);
         if ui.interact(all, Id::unique("window"), Sense::drag()).drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -163,7 +164,7 @@ impl App {
             (Section::Icon, 97.0, Icon::Ring, VIOLET, "Taskbar icon"),
             (Section::Messages, 133.0, Icon::Bell, ORANGE, "Messages"),
             (Section::General, 169.0, Icon::Sliders, GREY, "General"),
-            (Section::About, 500.0, Icon::Info, GREY, "About"),
+            (Section::About, side.bottom() - 80.0, Icon::Info, GREY, "About"),
         ];
         for (section, top, icon, colour, words) in rows {
             let rect = place(top);
@@ -187,7 +188,7 @@ impl App {
                 self.click();
             }
         }
-        let rect = place(536.0);
+        let rect = place(side.bottom() - 44.0);
         let answer = press(ui, rect, Id::unique("quit"), "Quit Charge");
         let lit = near(&ctx, &answer);
         glow(painter, rect, 9.0, 12, lit);
@@ -201,14 +202,14 @@ impl App {
         }
     }
 
-    fn choose(&mut self, change: impl FnOnce(&mut Prefs)) {
+    /// False if it couldn't be written down, which has been said by then.
+    fn choose(&mut self, change: impl FnOnce(&mut Prefs)) -> bool {
         let was = self.reader.prefs.lock().unwrap().sound;
-        if let Err(why) = self.reader.choose(change) {
-            self.say(why, true);
-        }
+        let kept = self.reader.choose(change).map_err(|why| self.say(why, true)).is_ok();
         let prefs = self.reader.prefs.lock().unwrap();
         // Switched on, they let hear what they're like.
         reader::play(if was { Sound::Switch } else { Sound::Full }, &prefs);
+        kept
     }
 
     fn click(&self) {
@@ -455,9 +456,11 @@ impl App {
                 self.settings.as_mut().expect("it's being drawn").sure = false;
             }
             if sure {
-                self.choose(|prefs| *prefs = Prefs::default());
+                let kept = self.choose(|prefs| *prefs = Prefs::default());
                 self.updates.turn(false);
-                self.say("Every setting is reset".into(), false);
+                if kept {
+                    self.say("Every setting is reset".into(), false);
+                }
             }
         } else if line(part, rect, Icon::Again, RED, "Reset every setting", End::More, true).is_some() {
             self.settings.as_mut().expect("it's being drawn").sure = true;

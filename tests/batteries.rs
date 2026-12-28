@@ -58,7 +58,8 @@ fn a_mouse_of_each_kind_is_understood() {
     assert_eq!(ask(0x1004, [72, 4, 1]), Ok(Reading::Level { percent: 72, charging: true }));
     assert_eq!(ask(0x1004, [0, 2, 0]), Ok(Reading::Level { percent: 20, charging: false }));
     assert_eq!(ask(0x1000, [55, 50, 0]), Ok(Reading::Level { percent: 55, charging: false }));
-    assert_eq!(ask(0x1001, [0x0E, 0xE3, 0x80]), Ok(Reading::Level { percent: 50, charging: true }));
+    assert_eq!(ask(0x1001, [0x0E, 0xE3, 0]), Ok(Reading::Level { percent: 50, charging: false }));
+    assert_eq!(ask(0x1001, [0x0E, 0xE3, 0x80]), Ok(Reading::Filling));
     assert_eq!(ask(0x2201, [1, 2, 3]), Err(Fault::Unknown));
 }
 
@@ -330,6 +331,33 @@ fn hold(file: &std::path::Path) -> std::thread::JoinHandle<()> {
 }
 
 #[test]
+fn a_file_that_cannot_be_understood_is_kept_beside_the_next() {
+    let folder = std::env::temp_dir().join(format!("charge-bad-{}", std::process::id()));
+    let (choices, bad) = (folder.join("settings.json"), folder.join("settings.bad"));
+    std::fs::create_dir_all(&folder).unwrap();
+    // Some editors put a mark in front.
+    std::fs::write(&choices, "\u{feff}{\"low_at\": 30}").unwrap();
+    assert_eq!(Prefs::load(&choices).low_at, 30);
+    assert!(!bad.exists());
+    std::fs::write(&choices, "{\"low_at\": 30").unwrap();
+    assert_eq!(Prefs::load(&choices), Prefs::default());
+    assert_eq!(std::fs::read(&bad).unwrap(), std::fs::read(&choices).unwrap());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn levels_that_were_read_late_still_count() {
+    let mut old = Kept { anchor: Some((1, 2)), ..Default::default() };
+    old.mouse.hear(level(14), 1000, &Prefs::default());
+    old.headset.hear(level(80), 1000, &Prefs::default());
+    let mut meanwhile = Kept::default();
+    meanwhile.mouse.hear(level(13), 2000, &Prefs::default());
+    let mut now = old.after(&meanwhile);
+    assert_eq!((now.mouse.last, now.headset.last, now.anchor), (Some(13), Some(80), Some((1, 2))));
+    assert_eq!(now.mouse.hear(level(13), 2300, &Prefs::default()), None, "the message was there for this discharge");
+}
+
+#[test]
 fn a_file_that_is_held_for_a_moment_is_waited_for() {
     let folder = std::env::temp_dir().join(format!("charge-held-{}", std::process::id()));
     let (levels, choices) = (folder.join("charge.json"), folder.join("settings.json"));
@@ -351,4 +379,48 @@ fn a_file_that_is_held_for_a_moment_is_waited_for() {
     held.join().unwrap();
     assert_eq!(Kept::load(&levels), kept);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_icons_words_say_why_there_is_no_level() {
+    let mut kept = Kept::default();
+    assert!(kept.mouse.hear(Reading::Away, 1000, &Prefs::default()).is_none());
+    kept.headset.hear(level(38), 1000, &Prefs::default());
+    kept.headset.hear(Reading::Missing, 1300, &Prefs::default());
+    assert_eq!(kept.words(&Prefs::default()), "Mouse asleep\nHeadset unplugged, last 38%");
+    kept.mouse.hear(level(72), 1300, &Prefs::default());
+    kept.mouse.hear(Reading::Busy, 1600, &Prefs::default());
+    assert_eq!(kept.words(&Prefs::default()), "Mouse in use, last 72%\nHeadset unplugged, last 38%");
+}
+
+#[test]
+fn full_is_told_for_a_charge_whose_beginning_nobody_saw() {
+    let mut known = Known::default();
+    let prefs = Prefs { full: true, ..Default::default() };
+    let mut hear = |percent, charging| known.hear(Reading::Level { percent, charging }, 1000, &prefs);
+    assert_eq!([(100, true), (100, false), (40, true), (100, true)].map(|(p, c)| hear(p, c)), [Some(News::Full), None, None, Some(News::Full)]);
+}
+
+#[test]
+fn a_mouse_that_only_gives_a_voltage_has_only_a_bolt_while_it_charges() {
+    let charging = mouse::battery(&mut Pretend::new(a_mouse(0x1001, [0x10, 0x5A, 0x80])), 1).unwrap();
+    let news = Known::default().hear(charging, 1000, &Prefs { full: true, ..Default::default() });
+    assert_eq!((charging, news), (Reading::Filling, None));
+}
+
+#[test]
+fn what_was_seen_is_only_written_when_it_has_changed() {
+    use charge::seen::note;
+    use std::{fs, time::UNIX_EPOCH};
+    let file = std::env::temp_dir().join(format!("charge-seen-{}", std::process::id())).join("seen.txt");
+    note(&file, "no mouse");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "no mouse");
+    let long_ago = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+    let written = || fs::metadata(&file).unwrap().modified().unwrap() != long_ago;
+    note(&file, "no mouse");
+    assert!(!written(), "it said so already");
+    note(&file, "no headset");
+    assert_eq!((written(), fs::read_to_string(&file).unwrap().as_str()), (true, "no headset"));
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

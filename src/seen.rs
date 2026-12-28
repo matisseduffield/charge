@@ -1,7 +1,7 @@
 //! What was plugged in and what went wrong, written down when a device can't be found, so that it can be put right.
 
 use hidapi::HidApi;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub struct Seen {
@@ -31,11 +31,18 @@ impl Seen {
     }
 
     pub fn write(&self, api: &HidApi, to: Option<PathBuf>) {
-        if let Some(path) = to.filter(|_| !self.is_fine())
-            && let Some(folder) = path.parent()
-            && std::fs::create_dir_all(folder).is_ok()
-        {
-            let _ = std::fs::write(path, self.report(api));
+        if let Some(path) = to.filter(|_| !self.is_fine()) {
+            note(&path, &self.report(api));
         }
+    }
+}
+
+/// It's the same at every check for whoever has only one of the two, and is left alone then.
+pub fn note(path: &Path, report: &str) {
+    if !std::fs::read(path).is_ok_and(|now| now == report.as_bytes())
+        && let Some(folder) = path.parent()
+        && std::fs::create_dir_all(folder).is_ok()
+    {
+        let _ = std::fs::write(path, report);
     }
 }

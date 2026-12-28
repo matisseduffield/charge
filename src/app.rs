@@ -270,6 +270,7 @@ impl App {
         {
             self.updates.get();
             self.page = Page::News;
+            platform::left_menu();
             return;
         }
         let words = if self.problem { "Windows refused that" } else { "Start with Windows" };

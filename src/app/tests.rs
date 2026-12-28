@@ -18,6 +18,8 @@ pub struct Screen {
     delay: Duration,
     focused: bool,
     pub paper: Paper,
+    /// How much of the screen the bar leaves for the settings.
+    high: f32,
     folder: std::path::PathBuf,
 }
 
@@ -41,7 +43,7 @@ impl Screen {
         let (reader, asked) = Reader::still(file, kept);
         let (tell, events) = mpsc::channel();
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
-        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, focused: true, paper: Paper::default(), folder };
+        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, focused: true, paper: Paper::default(), high: f32::INFINITY, folder };
         screen.frame(Vec::new());
         screen
     }
@@ -87,7 +89,7 @@ impl Screen {
     }
 
     pub fn size(&self) -> Vec2 {
-        if self.app.settings.is_some() { SETTINGS } else { self.app.whole() }
+        if self.app.settings.is_some() { SETTINGS.min(vec2(SETTINGS.x, self.high)) } else { self.app.whole() }
     }
 
     pub fn settings(&mut self, section: Section) {
@@ -286,6 +288,31 @@ fn every_page_fits_and_comes_to_rest() {
                 for (other, theirs) in &s.texts[at + 1..] {
                     assert!(!rect.shrink(1.0).intersects(theirs.shrink(1.0)), "{section:?}: {text} runs into {other}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_settings_fit_on_a_low_screen() {
+    // 1366 x 768 at 125%, and 1920 x 1080 at 200%.
+    for high in [566.0, 492.0] {
+        for section in [Section::Devices, Section::Icon, Section::Messages, Section::General, Section::About] {
+            let mut s = Screen::with(level(72), level(38));
+            s.high = high;
+            s.settings(section);
+            if s.words().contains(&"Advanced options") {
+                s.press("Advanced options");
+            }
+            assert!(s.words().contains(&"About") && s.words().contains(&"Quit"));
+            if section == Section::General {
+                s.press("Reset every setting");
+                s.press("Reset");
+                assert!(s.words().contains(&"Every setting is reset"));
+            }
+            let room = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(8.0);
+            for (text, rect) in &s.texts {
+                assert!(room.contains_rect(*rect), "{section:?}, {high} high: {text} sticks out");
             }
         }
     }
@@ -519,6 +546,19 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     assert!(!s.app.updates.on());
 }
 
+#[test]
+fn a_look_that_didnt_get_through_isnt_looking_for_ever() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::About);
+    s.press("Tell me about new versions");
+    assert!(s.words().contains(&"Looking"));
+    s.app.updates.pretend_failed();
+    s.wait(0.1);
+    let words = "Couldn’t reach GitHub. Tries again every hour";
+    let (_, rect) = s.texts.iter().find(|(text, _)| text == words).unwrap_or_else(|| panic!("{:?}", s.words()));
+    assert!(rect.width() < 290.0 && !s.words().contains(&"Looking"), "cut off at {}", rect.width());
+}
+
 /// The bar and Alt + F4 can ask for it, also when nothing is drawn.
 #[test]
 fn closing_a_window_leaves_charge_running() {
@@ -533,4 +573,17 @@ fn closing_a_window_leaves_charge_running() {
         assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Charge would end");
         assert!(s.app.settings.is_none());
     }
+}
+
+#[test]
+fn a_reset_that_isnt_kept_says_so() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::General);
+    // A folder of that name is in the way.
+    std::fs::create_dir_all(s.folder.join("settings.json")).unwrap();
+    s.press("Advanced options");
+    s.press("Reset every setting");
+    s.press("Reset");
+    let (words, bad, _) = s.app.toast.as_ref().unwrap();
+    assert!(*bad && words.starts_with("Couldn’t save"), "{words}");
 }

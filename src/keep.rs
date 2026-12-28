@@ -65,9 +65,9 @@ impl Known {
         match reading {
             Reading::Level { percent, charging } => {
                 self.last = Some(percent);
-                if !charging {
-                    self.told_full &= percent >= FULL - 3;
-                } else if prefs.full && percent >= FULL && !self.told_full {
+                // Also while it charges: nobody may have seen this charge begin.
+                self.told_full &= percent >= FULL - 3;
+                if charging && prefs.full && percent >= FULL && !self.told_full {
                     self.told_full = true;
                     return Some(News::Full);
                 }
@@ -219,10 +219,13 @@ impl Kept {
                 Number::Percent(p) if face.bolt => format!("{name} {p}%, charging"),
                 Number::Percent(p) => format!("{name} {p}%"),
                 Number::None if face.bolt => format!("{name} charging"),
-                Number::Word(_) | Number::None => match self.of(device).last {
-                    Some(last) => format!("{name} off, last {last}%"),
-                    None => format!("{name} off"),
-                },
+                Number::Word(_) | Number::None => {
+                    let why = if let Number::Word(word) = face.number { word.to_lowercase() } else { "off".into() };
+                    match self.of(device).last {
+                        Some(last) => format!("{name} {why}, last {last}%"),
+                        None => format!("{name} {why}"),
+                    }
+                }
             }
         };
         prefs.shown().into_iter().map(one).collect::<Vec<_>>().join("\n")
@@ -230,7 +233,12 @@ impl Kept {
 
     /// Whatever can't be read, such as something a later version wrote, is left out and the rest still counts.
     pub fn load(path: &Path) -> Self {
-        let Some(all) = disk::patiently(|| std::fs::read(path)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return Self::default() };
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// An error if the file is there but can't be opened.
+    pub fn read(path: &Path) -> std::io::Result<Self> {
+        let Some(all) = disk::read(path)? else { return Ok(Self::default()) };
         fn part<T: serde::de::DeserializeOwned + Default>(all: &serde_json::Value, name: &str) -> T {
             all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
         }
@@ -239,7 +247,16 @@ impl Kept {
             let known = kept.of_mut(device);
             known.last = known.last.filter(|last| *last <= 100);
         }
-        kept
+        Ok(kept)
+    }
+
+    /// Read later than it should have been: what was heard or done meanwhile still counts.
+    pub fn after(self, meanwhile: &Self) -> Self {
+        let one = |known: Known, new: &Known| match new.at {
+            0 => Known { now: new.now, ..known },
+            at => Known { last: new.last, at, now: new.now, ..known },
+        };
+        Self { mouse: one(self.mouse, &meanwhile.mouse), headset: one(self.headset, &meanwhile.headset), anchor: meanwhile.anchor.or(self.anchor) }
     }
 
     /// Written beside the old one first, so there's always a whole one.
