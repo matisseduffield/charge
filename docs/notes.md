@@ -64,3 +64,5 @@ The Superlights say how full they are themselves. Some other Logitech mice only 
 `tools/curve.py` works it out from published data on the usual kind of small battery (Ramadass et al., 2004) with
 [PyBaMM](https://github.com/pybamm-team/PyBaMM). While such a mouse charges, only a bolt is shown: the charger lifts the voltage, so it would
 read as fuller than it is.
+
+In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.

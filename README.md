@@ -15,7 +15,7 @@
 | Mouse | Logitech G Pro X Superlight and Superlight 2 |
 | Headset | HyperX Cloud Alpha Wireless |
 
-<p align="center"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Charge moving: both batteries, and the icon you pick"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 
