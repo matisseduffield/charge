@@ -104,7 +104,7 @@ fn square(ctx: &egui::Context, size: usize, dots: &[u8]) -> TextureHandle {
     ctx.load_texture("icon", egui::ColorImage::from_rgba_unmultiplied([size, size], dots), egui::TextureOptions::LINEAR)
 }
 
-fn picture(painter: &Painter, middle: Pos2, size: f32, texture: &TextureHandle, ink: f32) {
+pub fn picture(painter: &Painter, middle: Pos2, size: f32, texture: &TextureHandle, ink: f32) {
     painter.image(texture.id(), Rect::from_center_size(middle, Vec2::splat(size)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(ink));
 }
 
@@ -173,10 +173,14 @@ impl App {
             focused(painter, rect, 9.0, &answer);
             badge(painter, rect.left_center() + vec2(20.0, 0.0), icon, colour, 22.0);
             write(painter, rect.left_center() + vec2(41.0, 0.0), words, medium(14.0), 120.0, TEXT);
+            if section == Section::About {
+                notice::spot(painter, rect.right_center() - vec2(17.0, 0.0), motion::turn(&ctx, answer.id.with("spot"), self.updates.dot(), motion::QUICK));
+            }
             if answer.clicked()
                 && let Some(settings) = &mut self.settings
                 && settings.section != section
             {
+                self.updates.seen();
                 *settings = Settings { icons: settings.icons.take(), ..Settings::at(section) };
                 motion::begin(&ctx, turned());
                 motion::begin(&ctx, filling());
@@ -452,6 +456,7 @@ impl App {
             }
             if sure {
                 self.choose(|prefs| *prefs = Prefs::default());
+                self.updates.turn(false);
                 self.say("Every setting is reset".into(), false);
             }
         } else if line(part, rect, Icon::Again, RED, "Reset every setting", End::More, true).is_some() {
@@ -480,27 +485,27 @@ impl App {
     fn about_page(&mut self, ui: &egui::Ui, room: Rect, prefs: &Prefs) {
         let painter = ui.painter();
         let middle = pos2(room.center().x, room.top() + 160.0);
-        let id = Id::unique("logo");
-        let logo = ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-            let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png")).unwrap_or_default();
-            let made = square(ui.ctx(), icon.width as usize, &icon.rgba);
-            ui.ctx().data_mut(|d| d.insert_temp(id, made.clone()));
-            made
-        });
-        picture(painter, middle, 92.0, &logo, 1.0);
+        picture(painter, middle, 92.0, &logo(ui.ctx()), 1.0);
         write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
-        write_mid(painter, middle + vec2(0.0, 98.0), concat!("Version ", env!("CARGO_PKG_VERSION")), medium(13.0), 200.0, QUIET);
+        write_mid(painter, middle + vec2(0.0, 98.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
         let hours = |device: Device| self.reader.kept.lock().unwrap().of(device).hours().map_or_else(|| "Learning".to_owned(), |hours| format!("{hours} h"));
         let every = format!("{} min", prefs.every);
         let tiles = [(Icon::Mouse, BLUE, hours(Device::Mouse), "Mouse time left"), (Icon::Headset, VIOLET, hours(Device::Headset), "Headset time left"), (Icon::Clock, TEAL, every, "Between checks")];
         const WIDE: f32 = 132.0;
         let left = room.center().x - (3.0 * WIDE + 20.0) / 2.0;
-        for (at, (icon, colour, number, words)) in tiles.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), middle.y + 132.0), vec2(WIDE, 104.0));
-            card(painter, rect);
-            badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0);
-            write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
-            write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
+        if notice::has_card(&self.updates) {
+            notice::card(ui, Rect::from_min_size(pos2(left, middle.y + 132.0), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
+        } else {
+            for (at, (icon, colour, number, words)) in tiles.into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), middle.y + 132.0), vec2(WIDE, 104.0));
+                card(painter, rect);
+                badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0);
+                write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
+                write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
+            }
+        }
+        if notice::switch(ui, Rect::from_min_size(pos2(left, middle.y + 248.0), vec2(3.0 * WIDE + 20.0, notice::SWITCH)), &self.updates) {
+            self.click();
         }
     }
 
@@ -529,4 +534,15 @@ impl App {
         painter.rect(rect, round(12.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
         painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT);
     }
+}
+
+/// Charge's own picture.
+pub fn logo(ctx: &egui::Context) -> TextureHandle {
+    let id = Id::unique("logo");
+    ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png")).unwrap_or_default();
+        let made = square(ctx, icon.width as usize, &icon.rgba);
+        ctx.data_mut(|d| d.insert_temp(id, made.clone()));
+        made
+    })
 }

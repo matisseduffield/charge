@@ -117,7 +117,8 @@ impl Reader {
 /// If there's anything new, such as a level or where the popup was opened. Only the thread that asks does this, as two that write the
 /// same file at once get in each other's way. What couldn't be written is tried again after the next check.
 fn write_down(now: &Kept, written: &mut Kept, file: &Path) {
-    if now != written && now.save(file).is_ok() {
+    // A new version that's starting has the files to itself.
+    if now != written && !platform::is_aside() && now.save(file).is_ok() {
         written.clone_from(now);
     }
 }

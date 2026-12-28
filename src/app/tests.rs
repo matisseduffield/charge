@@ -3,6 +3,7 @@
 use super::*;
 use super::{pictures::Paper, settings::{SETTINGS, Section}};
 use charge::{sounds::Sound, Reading, keep::Kept, prefs::{Follow, Prefs, Style}};
+use renew::Stage;
 use eframe::egui::{Event as E, PointerButton, RawInput, Shape};
 
 pub struct Screen {
@@ -86,7 +87,7 @@ impl Screen {
     }
 
     pub fn size(&self) -> Vec2 {
-        if self.app.settings.is_some() { SETTINGS } else { window_size(self.app.page) }
+        if self.app.settings.is_some() { SETTINGS } else { self.app.whole() }
     }
 
     pub fn settings(&mut self, section: Section) {
@@ -406,4 +407,130 @@ fn focus_lost_right_after_opening_is_looked_at_again() {
     s.app.opened -= Duration::from_secs(1);
     s.frame(Vec::new());
     assert!(!s.app.had_focus, "it closed");
+}
+
+/// A new version, as if it had been found.
+pub fn found(s: &Screen, stage: Stage) {
+    s.app.updates.pretend("9.8.7", &["Knows more mice", "Quicker to open"], stage);
+}
+
+#[test]
+fn a_new_version_is_told_about_on_the_corner() {
+    let mut s = opened();
+    let (words, size) = (s.words().len(), s.size());
+    found(&s, Stage::Found);
+    s.wait(0.5);
+    // Only the badge: the popup keeps its size and its words.
+    assert_eq!((s.words().len(), s.size()), (words, size));
+    assert!(s.delay > Duration::from_secs(3600), "it rests");
+    // The half of it that's outside the popup counts as well, and doesn't close it.
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    assert_eq!(s.words(), ["Charge 9.8.7", "Knows more mice", "Quicker to open", "Later", "Update"]);
+    s.press("Update");
+    assert_eq!(s.app.updates.stage(), Stage::Getting(0));
+    for (stage, words) in [
+        (Stage::Getting(62), &["Getting 9.8.7", "62%", "Stop"][..]),
+        (Stage::Ready, &["Got 9.8.7", "Waits until it’s free", "Stop"]),
+        (Stage::Starting, &["Starting 9.8.7", "One moment"]),
+        (Stage::Trouble("It didn’t start. The old one is back".into()), &["Didn’t update", "It didn’t start. The old one is back", "Later", "Again"]),
+        (Stage::Done, &["Charge is up to date", "This is the new version", "OK"]),
+    ] {
+        found(&s, stage.clone());
+        s.wait(0.5);
+        assert_eq!(s.words(), words);
+        assert!(s.delay > Duration::from_secs(3600), "{stage:?} wants another frame");
+        let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 7.0);
+        assert!(s.texts.iter().all(|(_, rect)| sheet.contains_rect(*rect)), "{stage:?} sticks out");
+    }
+    // Once it's been read that it's up to date, that goes.
+    s.press("OK");
+    s.wait(0.5);
+    assert_ne!(s.app.updates.stage(), Stage::Done);
+    assert_eq!((s.app.page, s.size()), (Page::Rings, size));
+}
+
+/// The badge goes, and it can still be had from the menu and from the About page.
+#[test]
+fn later_leaves_it_one_press_away() {
+    let mut s = opened();
+    let size = s.size();
+    found(&s, Stage::Found);
+    s.wait(0.5);
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    s.press("Later");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page, s.size()), (Stage::Quiet, Page::Rings, size));
+    assert!(!s.app.updates.dot());
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    assert!(!notice::on_badge(&s.app.updates, sheet, sheet.right_top()));
+    s.open(true);
+    assert_eq!(s.words()[0], "Update to 9.8.7");
+    s.press("Update to 9.8.7");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page), (Stage::Getting(0), Page::News));
+    // Stopped, it's as left alone as before.
+    s.press("Stop");
+    found(&s, Stage::Quiet);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Update") && s.words().contains(&"Later"));
+    s.settings(Section::About);
+    assert!(s.words().contains(&"Charge 9.8.7") && s.words().contains(&"Update"), "{:?}", s.words());
+    // Escape goes back to the popup first.
+    s.app.close();
+    s.open(false);
+    s.app.page = Page::News;
+    s.wait(0.3);
+    s.frame(vec![E::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    assert_eq!(s.app.page, Page::Rings);
+}
+
+fn opened() -> Screen {
+    let mut s = Screen::with(level(72), level(38));
+    s.open(false);
+    s
+}
+
+#[test]
+fn looking_for_versions_is_off_until_its_switched_on() {
+    let mut s = Screen::with(level(72), level(38));
+    assert!(!s.app.updates.on() && !s.folder.join("updates.json").exists());
+    s.settings(Section::About);
+    assert!(s.words().contains(&"Asks GitHub once a day when it’s on"));
+    s.press("Tell me about new versions");
+    assert!(s.app.updates.on() && std::fs::read_to_string(s.folder.join("updates.json")).unwrap().contains("\"on\": true"));
+    found(&s, Stage::Found);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Quicker to open") && !s.words().contains(&"Between checks"));
+    // Switched off, what went wrong is forgotten as well.
+    found(&s, Stage::Trouble("No internet".into()));
+    s.wait(0.5);
+    s.press("Tell me about new versions");
+    assert!(!s.app.updates.on() && s.app.updates.stage() == Stage::Quiet);
+    // Putting everything back switches it off too.
+    s.press("Tell me about new versions");
+    s.press("General");
+    s.press("Advanced options");
+    s.press("Reset every setting");
+    s.press("Reset");
+    assert!(!s.app.updates.on());
+}
+
+/// The bar and Alt + F4 can ask for it, also when nothing is drawn.
+#[test]
+fn closing_a_window_leaves_charge_running() {
+    let mut s = Screen::with(level(72), level(38));
+    for settings in [false, true] {
+        if settings {
+            s.settings(Section::General);
+        }
+        let mut input = RawInput::default();
+        input.viewports.entry(input.viewport_id).or_default().events.push(egui::ViewportEvent::Close);
+        let out = s.ctx.clone().run_logic(&input, |ctx| s.app.asked_to_close(ctx));
+        assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Charge would end");
+        assert!(s.app.settings.is_none());
+    }
 }

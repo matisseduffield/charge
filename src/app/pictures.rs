@@ -124,11 +124,34 @@ const WALL: Color32 = Color32::from_rgb(0x3A, 0x55, 0x5E);
 #[test]
 #[ignore = "only when pictures are wanted"]
 fn pictures() {
+    use renew::Stage;
     use settings::Section;
     use tests::{Screen, level};
     let folder = std::path::PathBuf::from(std::env::var_os("CHARGE_PICTURES").expect("CHARGE_PICTURES says where they go"));
     let save = |name: &str, s: &Screen| s.paper.draw(&s.ctx, s.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
     let new = || Screen::sized(level(72), level(38), 2.0);
+    let mut s = new();
+    s.open(false);
+    save("popup", &s);
+    for (name, stage) in [("found", Stage::Found), ("getting", Stage::Getting(62)), ("trouble", Stage::Trouble("No internet".into())), ("done", Stage::Done)] {
+        tests::found(&s, stage);
+        for page in [Page::Rings, Page::News] {
+            s.app.page = page;
+            s.wait(0.5);
+            save(&format!("update {name} {page:?}"), &s);
+        }
+    }
+    tests::found(&s, Stage::Quiet);
+    s.app.page = Page::Rings;
+    s.wait(0.5);
+    save("update later", &s);
+    s.open(true);
+    save("update menu", &s);
+    let mut s = new();
+    s.settings(Section::About);
+    tests::found(&s, Stage::Found);
+    s.wait(0.5);
+    save("update about", &s);
     let mut s = new();
     s.open(true);
     s.point("Settings");

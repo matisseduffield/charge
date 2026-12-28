@@ -5,7 +5,7 @@ use charge::{Device, NAME, icons::Icon, keep::{Face, Number}, ring};
 use eframe::egui::{self, Align2, Color32, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
     look::{self, BLUE, GREEN, QUIET, RED, ROOM, TEXT, WIDTH, bold, medium, white},
-    motion, paint,
+    motion, notice, paint,
     platform::{self, Event, Window},
 };
 use std::{
@@ -22,11 +22,14 @@ mod tests;
 
 const MARGIN: f32 = 8.0;
 const ROW: f32 = 44.0;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Rings,
     Menu,
+    /// What the new version brings.
+    News,
 }
 
 /// With the room for its shadow.
@@ -34,6 +37,7 @@ pub fn window_size(page: Page) -> Vec2 {
     let height = match page {
         Page::Rings => 164.0,
         Page::Menu => 2.0 * MARGIN + 3.0 * ROW,
+        Page::News => notice::PAGE,
     };
     vec2(WIDTH, height) + Vec2::splat(2.0 * ROOM)
 }
@@ -56,6 +60,7 @@ pub struct App {
     settings: Option<settings::Settings>,
     /// A few words at the bottom of the settings, whether they're bad news, and since when.
     toast: Option<(String, bool, Instant)>,
+    updates: renew::Updates,
 }
 
 impl App {
@@ -72,6 +77,7 @@ impl App {
             waker.request_repaint();
         });
         let mut app = Self::with(cc.egui_ctx.clone(), window, reader, events);
+        app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["charge.json", "settings.json"]);
         if quietly {
             app.waiting = true;
             window.hide_once_drawn();
@@ -88,7 +94,8 @@ impl App {
     }
 
     fn with(ctx: egui::Context, window: Window, reader: Reader, events: mpsc::Receiver<Event>) -> Self {
-        Self { ctx, window, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None }
+        let updates = notice::asleep(NAME, VERSION, reader.file.parent().unwrap_or(&reader.file));
+        Self { ctx, window, updates, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None }
     }
 
     fn take_events(&mut self, ctx: &egui::Context) {
@@ -113,18 +120,31 @@ impl App {
                 }
                 Event::Beside if self.settings.is_some() => {}
                 Event::Beside => self.close(),
-                Event::Closed => self.had_focus = false,
+                Event::Closed => {
+                    self.had_focus = false;
+                    self.updates.seen();
+                }
                 Event::Middle | Event::Locked | Event::Due => {}
             }
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// The bar and Alt + F4 can ask any window to close. That's for the window: Charge goes on.
+    fn asked_to_close(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close();
         }
+    }
+
+    /// With the strip that says there's a new version, if there is one.
+    fn whole(&self) -> Vec2 {
+        window_size(self.page) + vec2(0.0, if self.page == Page::Menu && notice::offer(&self.updates).is_some() { ROW } else { 0.0 })
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        notice::drawn(&ctx);
         if self.settings.is_some() {
             self.draw_settings(ui);
             if self.settings.is_some() {
@@ -133,9 +153,9 @@ impl App {
             }
             return;
         }
-        let sheet = Rect::from_min_size(Pos2::ZERO, window_size(self.page)).shrink(ROOM);
+        let sheet = Rect::from_min_size(Pos2::ZERO, self.whole()).shrink(ROOM);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Rings && notice::on_badge(&self.updates, sheet, at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         // Clicking anywhere else closes it, on the shadow too.
@@ -144,7 +164,11 @@ impl App {
             self.had_focus = true;
             platform::has_focus();
         }
-        if escape || beside || left {
+        let back = escape && self.page == Page::News;
+        if back {
+            self.page = Page::Rings;
+        }
+        if escape && !back || beside || left {
             self.close();
         } else if !focused && self.had_focus {
             // Too soon to tell: opening it can move the focus about. Nothing else would make it look again.
@@ -162,15 +186,26 @@ impl App {
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
             match self.page {
-                Page::Rings => self.rings(ui, sheet, if self.unseen { [0.0; 2] } else { filled(&ctx) }),
+                Page::Rings => {
+                    self.rings(ui, sheet, if self.unseen { [0.0; 2] } else { filled(&ctx) });
+                    if notice::badge(ui, sheet, &self.updates) {
+                        self.page = Page::News;
+                    }
+                }
                 Page::Menu => self.menu(ui, sheet),
+                Page::News => {
+                    let logo = settings::logo(ui.ctx());
+                    if !notice::page(ui, sheet, &self.updates, NAME, |painter, at, big| settings::picture(painter, at, big, &logo, 1.0)) {
+                        self.page = Page::Rings;
+                    }
+                }
             }
         });
         if self.settings.is_some() {
             // It becomes another window from the next frame on.
             return;
         }
-        let size = (window_size(self.page) * ctx.pixels_per_point()).round();
+        let size = (self.whole() * ctx.pixels_per_point()).round();
         if size != self.size {
             self.size = size;
             ctx.request_repaint();
@@ -182,6 +217,7 @@ impl App {
 
     fn close(&mut self) {
         self.had_focus = false;
+        self.updates.seen();
         if self.settings.take().is_some() {
             self.toast = None;
             self.window.gather();
@@ -226,7 +262,16 @@ impl App {
     }
 
     fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
-        let row = |at: f32| Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at * ROW), vec2(WIDTH - 2.0 * MARGIN, ROW));
+        let offer = notice::offer(&self.updates);
+        let first = if offer.is_some() { 1.0 } else { 0.0 };
+        let row = |at: f32| Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + (first + at) * ROW), vec2(WIDTH - 2.0 * MARGIN, ROW));
+        if let Some(words) = offer
+            && option(ui, row(-1.0), (Icon::Get, BLUE), &words, None)
+        {
+            self.updates.get();
+            self.page = Page::News;
+            return;
+        }
         let words = if self.problem { "Windows refused that" } else { "Start with Windows" };
         if option(ui, row(0.0), (Icon::Sliders, parts::GREY), "Settings", None) {
             return self.open_settings(settings::Section::Devices);
@@ -245,7 +290,13 @@ impl App {
 impl eframe::App for App {
     /// Also runs while the popup is hidden.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.asked_to_close(ctx);
+        // A new version is taking over, and whatever comes in is for that one.
+        if platform::is_aside() {
+            return;
+        }
         self.take_events(ctx);
+        notice::tend(&self.updates, NAME, true);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
