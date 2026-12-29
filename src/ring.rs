@@ -1,6 +1,7 @@
 //! The tiny ring on the taskbar, and the app's own icon, drawn dot by dot so they're sharp at any size.
 
 use crate::{
+    Device,
     keep::Kept,
     prefs::{Prefs, Style},
 };
@@ -94,11 +95,13 @@ fn battery(size: usize, percent: Option<u8>, turns: (u8, u8)) -> Vec<u8> {
 /// For the taskbar.
 pub fn tray(size: usize, kept: &Kept, prefs: &Prefs) -> Vec<u8> {
     let turns = (prefs.amber, prefs.red);
+    let shown = kept.shown(prefs);
+    let [mice, headsets] = Device::ALL.map(|kind| Kept::of(&shown, kind));
     match prefs.style {
         Style::Battery => battery(size, kept.level(prefs), turns),
-        Style::Both if prefs.mouse && prefs.headset => {
-            let mut dots = ring(size, kept.mouse.last, 0.03, 0.14, turns);
-            let inner = ring(size, kept.headset.last, 0.25, 0.14, turns);
+        Style::Both if !mice.is_empty() && !headsets.is_empty() => {
+            let mut dots = ring(size, Kept::lowest(&mice), 0.03, 0.14, turns);
+            let inner = ring(size, Kept::lowest(&headsets), 0.25, 0.14, turns);
             // They're apart, so no dot is in both but for a soft edge.
             for (to, from) in dots.chunks_exact_mut(4).zip(inner.chunks_exact(4)) {
                 if from[3] > to[3] {

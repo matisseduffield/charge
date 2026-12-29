@@ -1,15 +1,31 @@
 //! Everything about batteries that can be tested without a window or a real device.
 
+pub mod asus;
+pub mod bluetooth;
+pub mod centurion;
+pub mod compx;
+pub mod corsair;
 pub mod disk;
+pub mod family;
+pub mod find;
+pub mod glorious;
 pub mod headset;
+pub mod hyperx;
 pub mod icons;
 pub mod keep;
 pub mod line;
-pub mod mouse;
+pub mod logitech;
+pub mod others;
 pub mod prefs;
+pub mod razer;
+pub mod report;
 pub mod ring;
 pub mod seen;
 pub mod sounds;
+pub mod standard;
+pub mod steelseries;
+pub mod using;
+pub mod windows;
 
 pub const NAME: &str = "Charge";
 
@@ -27,7 +43,7 @@ pub enum Reading {
     Missing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Device {
     Mouse,
     Headset,
@@ -40,14 +56,6 @@ impl Device {
         match self {
             Self::Mouse => "Mouse",
             Self::Headset => "Headset",
-        }
-    }
-
-    /// The one Charge knows how to ask.
-    pub fn model(self) -> &'static str {
-        match self {
-            Self::Mouse => "G Pro X Superlight",
-            Self::Headset => "Cloud Alpha Wireless",
         }
     }
 }

@@ -1,6 +1,6 @@
 //! What the devices say, played back by something made up, and what's made of it.
 
-use charge::{Device, Reading, headset, keep::{Known, News, Kept, Number}, line::Line, mouse::{self, Fault}, prefs::{Follow, Prefs, Style}, ring};
+use charge::{Device, Reading, headset, keep::{Item, Known, News, Kept, Number}, line::Line, logitech::{self, Fault}, prefs::{Follow, Prefs, Style}, ring};
 use std::{collections::VecDeque, time::Duration};
 
 /// Answers each question through a function; other programs' traffic comes first.
@@ -53,7 +53,7 @@ fn a_mouse(feature: u16, says: [u8; 3]) -> impl FnMut(&[u8]) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_mouse_of_each_kind_is_understood() {
-    let ask = |feature, says| mouse::battery(&mut Pretend::new(a_mouse(feature, says)), 1);
+    let ask = |feature, says| logitech::battery(&mut Pretend::new(a_mouse(feature, says)), 1);
     assert_eq!(ask(0x1004, [72, 4, 0]), Ok(Reading::Level { percent: 72, charging: false }));
     assert_eq!(ask(0x1004, [72, 4, 1]), Ok(Reading::Level { percent: 72, charging: true }));
     assert_eq!(ask(0x1004, [0, 2, 0]), Ok(Reading::Level { percent: 20, charging: false }));
@@ -67,18 +67,18 @@ fn a_mouse_of_each_kind_is_understood() {
 fn a_sleeping_mouse_is_silent_not_broken() {
     // What the receiver on this PC really says while the mouse sleeps.
     let mut asleep = Pretend::new(|q: &[u8]| vec![vec![0x10, 1, 0x8F, q[2], q[3], 0x08, 0]]);
-    assert_eq!(mouse::battery(&mut asleep, 1), Err(Fault::Silent));
+    assert_eq!(logitech::battery(&mut asleep, 1), Err(Fault::Silent));
     assert_eq!(asleep.asked, 1);
     // Nothing at all: it gets a second chance to wake up.
     let mut nothing = Pretend::new(|_: &[u8]| vec![]);
-    assert_eq!(mouse::battery(&mut nothing, 1), Err(Fault::Silent));
+    assert_eq!(logitech::battery(&mut nothing, 1), Err(Fault::Silent));
     assert_eq!(nothing.asked, 2);
 }
 
 #[test]
 fn voltage_becomes_a_sensible_percentage() {
-    assert_eq!([4300, 4186, 3811, 3579, 3000].map(mouse::from_voltage), [100, 100, 50, 2, 0]);
-    let all: Vec<u8> = (3400..4300).map(mouse::from_voltage).collect();
+    assert_eq!([4300, 4186, 3811, 3579, 3000].map(logitech::from_voltage), [100, 100, 50, 2, 0]);
+    let all: Vec<u8> = (3400..4300).map(logitech::from_voltage).collect();
     assert!(all.is_sorted());
 }
 
@@ -104,14 +104,20 @@ fn the_headset_is_understood() {
     assert_eq!(headset::battery(&mut Pretend::new(|_: &[u8]| vec![])).unwrap(), Reading::Away);
 }
 
+/// The two devices of the first versions.
+fn both() -> Kept {
+    let item = |id, kind, name, via| Item { id, ..Item::new(kind, name, via, Known::default()) };
+    Kept { devices: vec![item(1, Device::Mouse, "G Pro X Superlight", "046D:C54D/1"), item(2, Device::Headset, "Cloud Alpha Wireless", "03F0:098D")], anchor: None }
+}
+
 fn level(percent: u8) -> Reading {
     Reading::Level { percent, charging: false }
 }
 
 #[test]
 fn one_message_for_each_discharge() {
-    let mut kept = Kept::default();
-    let mut hear = |r| kept.mouse.hear(r, 1000, &Prefs::default()).is_some();
+    let mut kept = both();
+    let mut hear = |r| kept.devices[0].known.hear(r, 1000, &Prefs::default()).is_some();
     assert_eq!([16, 15, 14, 16, 15, 3].map(|p| hear(level(p))), [false, true, false, false, false, false]);
     assert!(!hear(Reading::Away));
     assert!(!hear(level(3)));
@@ -123,48 +129,48 @@ fn one_message_for_each_discharge() {
 
 #[test]
 fn what_was_last_known_stays_in_sight() {
-    let mut kept = Kept::default();
-    kept.headset.hear(level(38), 1000, &Prefs::default());
-    kept.headset.hear(Reading::Away, 1000, &Prefs::default());
-    let face = kept.headset.face(Device::Headset);
+    let mut kept = both();
+    kept.devices[1].known.hear(level(38), 1000, &Prefs::default());
+    kept.devices[1].known.hear(Reading::Away, 1000, &Prefs::default());
+    let face = kept.devices[1].face("Headset");
     assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Word("Off"), "Headset"));
-    kept.headset.hear(Reading::Filling, 1000, &Prefs::default());
-    let face = kept.headset.face(Device::Headset);
+    kept.devices[1].known.hear(Reading::Filling, 1000, &Prefs::default());
+    let face = kept.devices[1].face("Headset");
     assert_eq!((face.number, face.bolt, face.line.as_str()), (Number::None, true, "Charging"));
 }
 
 #[test]
 fn the_icon_follows_the_lower_one_that_is_on() {
-    let mut kept = Kept::default();
-    assert_eq!(kept.lowest(&Device::ALL), None);
-    kept.mouse.hear(level(72), 1000, &Prefs::default());
-    kept.headset.hear(level(38), 1000, &Prefs::default());
-    assert_eq!(kept.lowest(&Device::ALL), Some(38));
-    kept.headset.hear(Reading::Away, 1000, &Prefs::default());
-    assert_eq!(kept.lowest(&Device::ALL), Some(72));
+    let mut kept = both();
+    assert_eq!(kept.level(&Prefs::default()), None);
+    kept.devices[0].known.hear(level(72), 1000, &Prefs::default());
+    kept.devices[1].known.hear(level(38), 1000, &Prefs::default());
+    assert_eq!(kept.level(&Prefs::default()), Some(38));
+    kept.devices[1].known.hear(Reading::Away, 1000, &Prefs::default());
+    assert_eq!(kept.level(&Prefs::default()), Some(72));
     assert_eq!(kept.words(&Prefs::default()), "Mouse 72%\nHeadset off, last 38%");
     // Asleep, so the icon doesn't jump. A headset that's off doesn't count while there's a mouse.
-    kept.mouse.hear(Reading::Away, 1000, &Prefs::default());
-    assert_eq!(kept.lowest(&Device::ALL), Some(72));
-    kept.mouse.hear(Reading::Missing, 1000, &Prefs::default());
-    assert_eq!(kept.lowest(&Device::ALL), Some(38));
+    kept.devices[0].known.hear(Reading::Away, 1000, &Prefs::default());
+    assert_eq!(kept.level(&Prefs::default()), Some(72));
+    kept.devices[0].known.hear(Reading::Missing, 1000, &Prefs::default());
+    assert_eq!(kept.level(&Prefs::default()), Some(38));
 }
 
 #[test]
 fn it_is_all_still_there_next_time() {
     let folder = std::env::temp_dir().join(format!("charge-kept-{}", std::process::id()));
     let file = folder.join("charge.json");
-    let mut kept = Kept { anchor: Some((10, 20)), ..Default::default() };
-    kept.mouse.hear(level(12), 1000, &Prefs::default());
+    let mut kept = Kept { anchor: Some((10, 20)), ..both() };
+    kept.devices[0].known.hear(level(12), 1000, &Prefs::default());
     kept.save(&file).unwrap();
     let mut again = Kept::load(&file);
-    assert_eq!((again.mouse.last, again.anchor), (Some(12), Some((10, 20))));
+    assert_eq!((again.devices[0].known.last, again.anchor), (Some(12), Some((10, 20))));
     // Warned about already, so a restart doesn't bring the message back.
-    assert!(again.mouse.hear(level(12), 1000, &Prefs::default()).is_none());
+    assert!(again.devices[0].known.hear(level(12), 1000, &Prefs::default()).is_none());
     // A later version's file, half of which means nothing here, and one that's broken.
     std::fs::write(&file, r#"{"mouse":{"last":{"left":5}},"headset":{"last":44,"new":1},"anchor":"top","more":[]}"#).unwrap();
     let later = Kept::load(&file);
-    assert_eq!((later.mouse.last, later.headset.last, later.anchor), (None, Some(44), None));
+    assert_eq!((later.devices.len(), later.devices[0].kind, later.devices[0].known.last, later.anchor), (1, Device::Headset, Some(44), None));
     std::fs::write(&file, "{").unwrap();
     assert_eq!(Kept::load(&file), Kept::default());
     std::fs::remove_dir_all(folder).unwrap();
@@ -186,22 +192,22 @@ fn the_tiny_ring_fills_clockwise_from_the_top() {
 
 #[test]
 fn a_sleeping_mouse_keeps_its_level() {
-    let mut kept = Kept::default();
-    kept.mouse.hear(Reading::Away, 1000, &Prefs::default());
-    let face = kept.mouse.face(Device::Mouse);
+    let mut kept = both();
+    kept.devices[0].known.hear(Reading::Away, 1000, &Prefs::default());
+    let face = kept.devices[0].face("Mouse");
     assert_eq!((face.ring, face.number, face.line.as_str()), (None, Number::Word("Asleep"), "Mouse"));
-    kept.mouse.hear(level(74), 1000, &Prefs::default());
-    kept.mouse.hear(Reading::Away, 1300, &Prefs::default());
-    let face = kept.mouse.face(Device::Mouse);
+    kept.devices[0].known.hear(level(74), 1000, &Prefs::default());
+    kept.devices[0].known.hear(Reading::Away, 1300, &Prefs::default());
+    let face = kept.devices[0].face("Mouse");
     assert_eq!((face.ring, face.number, face.awake, face.line.as_str()), (Some(74), Number::Percent(74), false, "Asleep"));
-    let ago = |seconds: u64| kept.mouse.more(Device::Mouse, 1000 + seconds).unwrap();
+    let ago = |seconds: u64| kept.devices[0].known.more(Device::Mouse, 1000 + seconds).unwrap();
     assert_eq!([5, 300, 7300, 90_000, 200_000].map(ago), ["Just now", "5 min ago", "2 h ago", "1 day ago", "2 days ago"]);
 }
 
 #[test]
 fn time_left_counts_only_time_in_use() {
-    let mut kept = Kept::default();
-    let headset = &mut kept.headset;
+    let mut kept = both();
+    let headset = &mut kept.devices[1].known;
     let mut when = 1000;
     // An hour a day for four days, a point each: 1 point an hour, however long the nights are.
     for day in 0..4u8 {
@@ -246,21 +252,21 @@ fn messages_follow_what_was_chosen() {
 
 #[test]
 fn the_icon_follows_what_was_chosen() {
-    let mut kept = Kept::default();
-    kept.mouse.hear(level(72), 1000, &Prefs::default());
-    kept.headset.hear(level(38), 1000, &Prefs::default());
+    let mut kept = both();
+    kept.devices[0].known.hear(level(72), 1000, &Prefs::default());
+    kept.devices[1].known.hear(level(38), 1000, &Prefs::default());
     let mut prefs = Prefs::default();
     assert_eq!(kept.level(&prefs), Some(38));
     prefs.follow = Follow::Mouse;
     assert_eq!(kept.level(&prefs), Some(72));
-    prefs.flip(Device::Mouse);
+    kept.flip(1, &mut prefs);
     assert_eq!((kept.level(&prefs), kept.words(&prefs).as_str()), (Some(38), "Headset 38%"));
-    prefs.flip(Device::Headset);
+    kept.flip(2, &mut prefs);
     assert_eq!((prefs.mouse, prefs.headset), (true, false));
     for style in Style::ALL {
         for size in [16, 20, 24, 32] {
             for percent in [None, Some(0), Some(1), Some(100)] {
-                kept.mouse.last = percent;
+                kept.devices[0].known.last = percent;
                 let dots = ring::tray(size, &kept, &Prefs { style, ..Default::default() });
                 assert_eq!(dots.len(), size * size * 4);
                 assert!(dots.chunks_exact(4).any(|dot| dot[3] > 60), "{style:?} can't be seen at {percent:?}");
@@ -296,13 +302,13 @@ fn a_late_answer_is_not_taken_for_the_next_ones() {
         let ours = speak(q);
         if q[2] == 0 && [q[4], q[5]] == [0x10, 0x04] { [ours.clone(), ours].concat() } else { ours }
     });
-    assert_eq!(mouse::battery(&mut slow, 1), Ok(Reading::Level { percent: 55, charging: false }));
+    assert_eq!(logitech::battery(&mut slow, 1), Ok(Reading::Level { percent: 55, charging: false }));
 }
 
 #[test]
 fn a_short_charge_starts_the_time_left_over() {
-    let mut kept = Kept::default();
-    let headset = &mut kept.headset;
+    let mut kept = both();
+    let headset = &mut kept.devices[1].known;
     let mut when = 1000;
     let mut hour_at = |headset: &mut Known, percent| {
         for _ in 0..12 {
@@ -347,22 +353,22 @@ fn a_file_that_cannot_be_understood_is_kept_beside_the_next() {
 
 #[test]
 fn levels_that_were_read_late_still_count() {
-    let mut old = Kept { anchor: Some((1, 2)), ..Default::default() };
-    old.mouse.hear(level(14), 1000, &Prefs::default());
-    old.headset.hear(level(80), 1000, &Prefs::default());
-    let mut meanwhile = Kept::default();
-    meanwhile.mouse.hear(level(13), 2000, &Prefs::default());
+    let mut old = Kept { anchor: Some((1, 2)), ..both() };
+    old.devices[0].known.hear(level(14), 1000, &Prefs::default());
+    old.devices[1].known.hear(level(80), 1000, &Prefs::default());
+    let mut meanwhile = both();
+    meanwhile.devices[0].known.hear(level(13), 2000, &Prefs::default());
     let mut now = old.after(&meanwhile);
-    assert_eq!((now.mouse.last, now.headset.last, now.anchor), (Some(13), Some(80), Some((1, 2))));
-    assert_eq!(now.mouse.hear(level(13), 2300, &Prefs::default()), None, "the message was there for this discharge");
+    assert_eq!((now.devices[0].known.last, now.devices[1].known.last, now.anchor), (Some(13), Some(80), Some((1, 2))));
+    assert_eq!(now.devices[0].known.hear(level(13), 2300, &Prefs::default()), None, "the message was there for this discharge");
 }
 
 #[test]
 fn a_file_that_is_held_for_a_moment_is_waited_for() {
     let folder = std::env::temp_dir().join(format!("charge-held-{}", std::process::id()));
     let (levels, choices) = (folder.join("charge.json"), folder.join("settings.json"));
-    let mut kept = Kept::default();
-    kept.mouse.last = Some(12);
+    let mut kept = both();
+    kept.devices[0].known.last = Some(12);
     let mine = Prefs { low_at: 30, ..Default::default() };
     kept.save(&levels).unwrap();
     mine.save(&choices).unwrap();
@@ -373,7 +379,7 @@ fn a_file_that_is_held_for_a_moment_is_waited_for() {
     let held = hold(&levels);
     assert_eq!(Kept::load(&levels), kept);
     held.join().unwrap();
-    kept.mouse.last = Some(11);
+    kept.devices[0].known.last = Some(11);
     let held = hold(&levels);
     kept.save(&levels).unwrap();
     held.join().unwrap();
@@ -383,13 +389,13 @@ fn a_file_that_is_held_for_a_moment_is_waited_for() {
 
 #[test]
 fn the_icons_words_say_why_there_is_no_level() {
-    let mut kept = Kept::default();
-    assert!(kept.mouse.hear(Reading::Away, 1000, &Prefs::default()).is_none());
-    kept.headset.hear(level(38), 1000, &Prefs::default());
-    kept.headset.hear(Reading::Missing, 1300, &Prefs::default());
+    let mut kept = both();
+    assert!(kept.devices[0].known.hear(Reading::Away, 1000, &Prefs::default()).is_none());
+    kept.devices[1].known.hear(level(38), 1000, &Prefs::default());
+    kept.devices[1].known.hear(Reading::Missing, 1300, &Prefs::default());
     assert_eq!(kept.words(&Prefs::default()), "Mouse asleep\nHeadset unplugged, last 38%");
-    kept.mouse.hear(level(72), 1300, &Prefs::default());
-    kept.mouse.hear(Reading::Busy, 1600, &Prefs::default());
+    kept.devices[0].known.hear(level(72), 1300, &Prefs::default());
+    kept.devices[0].known.hear(Reading::Busy, 1600, &Prefs::default());
     assert_eq!(kept.words(&Prefs::default()), "Mouse in use, last 72%\nHeadset unplugged, last 38%");
 }
 
@@ -403,7 +409,7 @@ fn full_is_told_for_a_charge_whose_beginning_nobody_saw() {
 
 #[test]
 fn a_mouse_that_only_gives_a_voltage_has_only_a_bolt_while_it_charges() {
-    let charging = mouse::battery(&mut Pretend::new(a_mouse(0x1001, [0x10, 0x5A, 0x80])), 1).unwrap();
+    let charging = logitech::battery(&mut Pretend::new(a_mouse(0x1001, [0x10, 0x5A, 0x80])), 1).unwrap();
     let news = Known::default().hear(charging, 1000, &Prefs { full: true, ..Default::default() });
     assert_eq!((charging, news), (Reading::Filling, None));
 }

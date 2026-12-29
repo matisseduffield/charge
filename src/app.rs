@@ -1,7 +1,7 @@
-//! The popup: two rings, or the small menu behind the other mouse button. The settings are in `settings`.
+//! The popup: a ring for each device, or the small menu behind the other mouse button. The settings are in `settings`.
 
 use crate::reader::{self, Reader};
-use charge::{Device, NAME, icons::Icon, keep::{Face, Number}, ring};
+use charge::{Device, NAME, icons::Icon, keep::{Face, Kept, Number}, prefs::Prefs, ring};
 use eframe::egui::{self, Align2, Color32, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
     look::{self, BLUE, GREEN, QUIET, RED, ROOM, TEXT, WIDTH, bold, medium, white},
@@ -72,8 +72,8 @@ impl App {
         let window = Window::of(cc);
         let waker = cc.egui_ctx.clone();
         let reader = Reader::start(platform::data_folder().join("charge.json"), move || waker.request_repaint());
-        // Whoever has never had either would see two empty rings first, and then something else in their place.
-        if !quietly && Device::ALL.into_iter().all(|device| reader.kept.lock().unwrap().of(device).last.is_none()) {
+        // Whoever has never had any would see the empty page first, and then something else in its place.
+        if !quietly && reader.kept.lock().unwrap().devices.is_empty() {
             let since = Instant::now();
             while reader.is_looking() && since.elapsed() < Duration::from_millis(400) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -149,8 +149,10 @@ impl App {
 
     /// With the strip that says there's a new version, if there is one.
     fn whole(&self) -> Vec2 {
-        if self.page == Page::Rings && self.is_bare() {
-            return vec2(WIDTH, empty::HIGH) + Vec2::splat(2.0 * ROOM);
+        if self.page == Page::Rings {
+            let prefs = self.reader.prefs.lock().unwrap().clone();
+            let (large, lines) = shown(&self.reader.kept.lock().unwrap(), &prefs);
+            return vec2(WIDTH, if large.is_empty() { empty::HIGH } else { high(lines.len()) }) + Vec2::splat(2.0 * ROOM);
         }
         window_size(self.page) + vec2(0.0, if self.page == Page::Menu && notice::offer(&self.updates).is_some() { ROW } else { 0.0 })
     }
@@ -206,7 +208,7 @@ impl App {
                     }
                 }
                 Page::Rings => {
-                    self.rings(ui, sheet, if self.unseen { [0.0; 2] } else { filled(&ctx) });
+                    self.rings(ui, sheet, !self.unseen);
                     if notice::badge(ui, sheet, &self.updates) {
                         self.page = Page::News;
                     }
@@ -256,27 +258,17 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    fn rings(&mut self, ui: &mut egui::Ui, sheet: Rect, open: [f32; 2]) {
+    fn rings(&mut self, ui: &mut egui::Ui, sheet: Rect, seen: bool) {
         let prefs = self.reader.prefs.lock().unwrap().clone();
-        let faces: Vec<_> = {
-            let kept = self.reader.kept.lock().unwrap();
-            let one = |device: Device| {
-                let known = kept.of(device);
-                let (mut face, mut more) = (known.face(device), known.more(device, reader::clock()));
-                // The other way round: the time is there, and the name comes when it's pointed at.
-                if prefs.time_left
-                    && known.hours().is_some()
-                    && let Some(more) = &mut more
-                {
-                    std::mem::swap(&mut face.line, more);
-                }
-                (device, face, more)
-            };
-            prefs.shown().into_iter().map(one).collect()
-        };
-        let sides: &[f32] = if faces.len() == 1 { &[0.0] } else { &[-1.0, 1.0] };
-        for (((device, face, more), side), open) in faces.into_iter().zip(sides).zip(open) {
-            one(ui, device, &face, more.as_deref(), sheet.center_top() + vec2(side * 69.5, 0.0), open, (prefs.amber, prefs.red));
+        let (large, lines) = shown(&self.reader.kept.lock().unwrap(), &prefs);
+        let turns = (prefs.amber, prefs.red);
+        for (at, one) in large.iter().enumerate() {
+            let open = if seen { filled(ui.ctx(), at, large.len()) } else { 0.0 };
+            let side = if large.len() == 1 { 0.0 } else { [-69.5, 69.5][at] };
+            ring_of(ui, one, sheet.center_top() + vec2(side, 0.0), open, turns);
+        }
+        for (at, one) in lines.iter().enumerate() {
+            line_of(ui, one, Rect::from_min_size(sheet.min + vec2(MARGIN, 164.0 + at as f32 * BELOW), vec2(WIDTH - 2.0 * MARGIN, BELOW - 4.0)), turns);
         }
     }
 
@@ -335,7 +327,7 @@ fn opening() -> Id {
     Id::unique("opening")
 }
 
-/// How long a ring takes to fill when it comes into view. The second starts a little later.
+/// How long a ring takes to fill when it comes into view. Each starts a little after the one before.
 const FILLING: f32 = 0.5;
 const LATER: f32 = 0.07;
 
@@ -343,55 +335,108 @@ fn filling() -> Id {
     Id::unique("filling")
 }
 
-/// How far each of the two is with that, from 0 to 1.
-fn filled(ctx: &egui::Context) -> [f32; 2] {
-    motion::run(ctx, filling(), FILLING + LATER).map_or([1.0; 2], |gone| [0.0, LATER].map(|late| motion::ease((gone - late) / FILLING)))
+/// How far the one at this place is with that, from 0 to 1.
+fn filled(ctx: &egui::Context, at: usize, of: usize) -> f32 {
+    let others = of.saturating_sub(1).max(1) as f32;
+    // However many there are, nobody waits for the last.
+    let later = LATER.min(0.2 / others);
+    motion::run(ctx, filling(), FILLING + later * others).map_or(1.0, |gone| motion::ease((gone - later * at as f32) / FILLING))
 }
 
+/// One device, as it's shown.
+struct Shown {
+    id: u32,
+    kind: Device,
+    label: String,
+    face: Face,
+    /// What the quiet line says while it's pointed at.
+    more: Option<String>,
+    /// On a line there's room for how it is, or the time that's left.
+    beside: Option<String>,
+}
+
+/// More than fit on a small screen aren't shown.
+const MOST: usize = 9;
+
+/// The large ones, and those on the lines below.
+fn shown(kept: &Kept, prefs: &Prefs) -> (Vec<Shown>, Vec<Shown>) {
+    let (large, rest) = kept.arranged(prefs);
+    let all = kept.shown(prefs);
+    let one = |item: &charge::keep::Item, line: bool| {
+        let label = Kept::label(item, &all);
+        let (mut face, mut more, mut beside) = (item.face(&label), item.known.more(item.kind, reader::clock()), None);
+        if face.line != label {
+            if line {
+                beside = Some(face.line.clone());
+            }
+            if line || label != item.kind.name() {
+                // Which one it is matters more than how it is.
+                more = more.or(Some(std::mem::replace(&mut face.line, label.clone())));
+                face.line.clone_from(&label);
+            }
+        }
+        if prefs.time_left && let Some(hours) = item.known.hours() {
+            if line {
+                beside = Some(if hours == 0 { "Under 1 h".into() } else { format!("{hours} h left") });
+            } else if let Some(more) = &mut more {
+                // The other way round: the time is there, and the name comes when it's pointed at.
+                std::mem::swap(&mut face.line, more);
+            }
+        }
+        Shown { id: item.id, kind: item.kind, label, face, more, beside }
+    };
+    (large.into_iter().map(|item| one(item, false)).collect(), rest.into_iter().take(MOST - 2).map(|item| one(item, true)).collect())
+}
+
+/// How high the popup is with the rings, and with this many lines below them.
+fn high(lines: usize) -> f32 {
+    164.0 + if lines == 0 { 0.0 } else { lines as f32 * BELOW + MARGIN }
+}
+
+/// How much room each line has.
+const BELOW: f32 = 40.0;
+
 /// It goes over into the next colour instead of jumping to it.
-fn colour(ctx: &egui::Context, device: Device, percent: u8, turns: (u8, u8)) -> Color32 {
+fn colour(ctx: &egui::Context, id: u32, percent: u8, turns: (u8, u8)) -> Color32 {
     let base = |percent: u8| {
         let [r, g, b] = ring::tone(percent, turns);
         Color32::from_rgb(r, g, b)
     };
-    let amber = motion::turn(ctx, Id::unique(("amber", device.name())), percent < turns.0, motion::SMOOTH);
-    let red = motion::turn(ctx, Id::unique(("red", device.name())), percent < turns.1, motion::SMOOTH);
+    let amber = motion::turn(ctx, Id::unique(("amber", id)), percent < turns.0, motion::SMOOTH);
+    let red = motion::turn(ctx, Id::unique(("red", id)), percent < turns.1, motion::SMOOTH);
     base(100).lerp_to_gamma(base(turns.0 - 1), amber).lerp_to_gamma(base(0), red)
 }
 
 /// A ring with the device's drawing inside, and how full it is below.
-fn dial(ui: &egui::Ui, device: Device, face: &Face, centre: Pos2, open: f32, turns: (u8, u8)) {
+fn dial(ui: &egui::Ui, (id, kind): (u32, Device), face: &Face, centre: Pos2, open: f32, turns: (u8, u8)) {
     let (ctx, painter) = (ui.ctx(), ui.painter());
-    let id = |what: &'static str| Id::unique((what, device.name()));
+    let key = |what: &'static str| Id::unique((what, id));
+    let (radius, thick) = (33.0, 6.0);
     // Only dots are left of the ring while there's nothing to fill it with, so it can't be taken for an empty battery.
-    let dotted = motion::turn(ctx, id("dotted"), matches!(face.number, Number::Word(_)), motion::QUICK);
+    let dotted = motion::turn(ctx, key("dotted"), matches!(face.number, Number::Word(_)), motion::QUICK);
     if dotted < 1.0 {
-        paint::circle(painter, centre, 33.0, 6.0, white(28).gamma_multiply(1.0 - dotted));
+        paint::circle(painter, centre, radius, thick, white(28).gamma_multiply(1.0 - dotted));
     }
     if dotted > 0.0 {
         for dot in 0..DOTS {
-            painter.circle_filled(centre + 33.0 * egui::Vec2::angled(std::f32::consts::TAU * dot as f32 / DOTS as f32), 1.6, white(56).gamma_multiply(dotted));
+            painter.circle_filled(centre + radius * egui::Vec2::angled(std::f32::consts::TAU * dot as f32 / DOTS as f32), 1.6, white(56).gamma_multiply(dotted));
         }
     }
     // It goes on from where it was when a new level comes in, and empties when the device goes away.
-    let full = motion::follow(ctx, id("full"), f32::from(face.ring.unwrap_or(0)) / 100.0, 2.0 * motion::SMOOTH) * open;
+    let full = motion::follow(ctx, key("full"), f32::from(face.ring.unwrap_or(0)) / 100.0, 2.0 * motion::SMOOTH) * open;
     // While it empties it keeps the colour it had.
-    let level = face.ring.unwrap_or_else(|| ctx.data(|d| d.get_temp(id("level"))).unwrap_or(100));
-    ctx.data_mut(|d| d.insert_temp(id("level"), level));
-    let tone = colour(ctx, device, level, turns);
+    let level = face.ring.unwrap_or_else(|| ctx.data(|d| d.get_temp(key("level"))).unwrap_or(100));
+    ctx.data_mut(|d| d.insert_temp(key("level"), level));
+    let tone = colour(ctx, id, level, turns);
     if full > 0.004 {
         if full >= 0.995 {
-            paint::circle(painter, centre, 33.0, 6.0, tone);
+            paint::circle(painter, centre, radius, thick, tone);
         } else {
-            paint::line(painter, &paint::arc(centre, 33.0, 0.0, full), false, 6.0, tone);
+            paint::line(painter, &paint::arc(centre, radius, 0.0, full), false, thick, tone);
         }
     }
-    let awake = motion::turn(ctx, id("awake"), face.awake, motion::QUICK);
-    let ink = TEXT.gamma_multiply(0.42 + 0.58 * awake);
-    match device {
-        Device::Mouse => mouse(painter, centre, ink),
-        Device::Headset => headset(painter, centre, ink),
-    }
+    let awake = motion::turn(ctx, key("awake"), face.awake, motion::QUICK);
+    drawn(painter, kind, centre, 1.0, TEXT.gamma_multiply(0.42 + 0.58 * awake));
 
     let line = centre.y + 62.5;
     let text = match face.number {
@@ -402,7 +447,7 @@ fn dial(ui: &egui::Ui, device: Device, face: &Face, centre: Pos2, open: f32, tur
     };
     let galley = painter.layout_no_wrap(text, bold(19.0), if matches!(face.number, Number::Word(_)) { QUIET } else { TEXT });
     // It makes room for itself.
-    let charging = motion::turn(ctx, id("bolt"), face.bolt, motion::SMOOTH);
+    let charging = motion::turn(ctx, key("bolt"), face.bolt, motion::SMOOTH);
     let (wide, bolt_wide) = (galley.size().x, 10.0 * charging);
     let gap = if wide > 0.0 { 5.0 * charging } else { 0.0 };
     let start = centre.x - (wide + gap + bolt_wide) / 2.0;
@@ -412,43 +457,99 @@ fn dial(ui: &egui::Ui, device: Device, face: &Face, centre: Pos2, open: f32, tur
     }
 }
 
-/// A device: its ring, how full it is, and its name, or `more` while it's pointed at. `top` is the middle
+fn drawn(painter: &Painter, kind: Device, at: Pos2, size: f32, ink: Color32) {
+    match kind {
+        Device::Mouse => mouse(painter, at, size, ink),
+        Device::Headset => headset(painter, at, size, ink),
+    }
+}
+
+/// A device: its ring, how full it is, and its name, or more while it's pointed at. `top` is the middle
 /// of its column.
-fn one(ui: &egui::Ui, device: Device, face: &Face, more: Option<&str>, top: Pos2, open: f32, turns: (u8, u8)) {
-    let ctx = ui.ctx();
-    dial(ui, device, face, top + vec2(0.0, 58.5), open, turns);
-    let id = |what: &'static str| Id::unique((what, device.name()));
-    let place = Rect::from_center_size(top + vec2(0.0, 82.0), vec2(139.0, 164.0));
-    let column = ui.interact(place, id("column"), Sense::hover());
+fn ring_of(ui: &egui::Ui, one: &Shown, top: Pos2, open: f32, turns: (u8, u8)) {
+    dial(ui, (one.id, one.kind), &one.face, top + vec2(0.0, 58.5), open, turns);
+    let column = Rect::from_min_size(top - vec2(69.5, 0.0), vec2(139.0, 164.0));
+    let (words, ink) = named(ui, one, column);
+    let (at, room) = (pos2(top.x, top.y + 141.0), column.width() - 6.0);
+    if ui.painter().layout_no_wrap(words.to_owned(), medium(12.5), ink).size().x <= room {
+        ui.painter().text(at, Align2::CENTER_CENTER, words, medium(12.5), ink);
+    } else {
+        parts::write_mid(ui.painter(), at, words, medium(12.5), room, ink);
+    }
+}
+
+/// One that isn't among the two large ones.
+fn line_of(ui: &egui::Ui, one: &Shown, rect: Rect, turns: (u8, u8)) {
+    let (ctx, painter, face) = (ui.ctx(), ui.painter(), &one.face);
+    let key = |what: &'static str| Id::unique((what, one.id));
+    painter.rect_filled(rect, 10.0, white(10));
+    let awake = motion::turn(ctx, key("awake"), face.awake, motion::QUICK);
+    drawn(painter, one.kind, rect.left_center() + vec2(20.0, 0.0), 0.72, TEXT.gamma_multiply(0.42 + 0.58 * awake));
+    let mut right = rect.right() - 14.0;
+    let mut put = |text: String, font, ink: Color32| {
+        let galley = painter.layout_no_wrap(text, font, ink);
+        right -= galley.size().x;
+        painter.galley(pos2(motion::near(ctx, right), motion::near(ctx, rect.center().y - galley.size().y / 2.0)), galley, ink);
+        right -= 9.0;
+    };
+    let mut beside = one.beside.as_deref();
+    match face.number {
+        Number::Percent(p) => put(format!("{p}%"), bold(13.5), colour(ctx, one.id, p, turns).gamma_multiply(0.6 + 0.4 * awake)),
+        Number::Word(word) => {
+            // Such as "In use by G HUB", so that it isn't taken for the one that Windows plays through.
+            let whose = beside.take().filter(|beside| beside.starts_with("By ")).map(|by| format!(" b{}", &by[1..])).unwrap_or_default();
+            put(format!("{word}{whose}"), medium(12.5), QUIET);
+        }
+        Number::None => {}
+    }
+    if let Some(beside) = beside {
+        put(beside.into(), medium(12.5), QUIET);
+    }
+    if face.bolt {
+        bolt(painter, pos2(right - 2.0, rect.center().y), 0.72, GREEN);
+        right -= 14.0;
+    }
+    let (words, ink) = named(ui, one, rect);
+    let ink = if words == one.label { TEXT.gamma_multiply(f32::from(ink.a()) / 255.0) } else { ink };
+    let left = rect.left() + 38.0;
+    parts::write(painter, pos2(left, rect.center().y), words, medium(13.0), right - left, ink);
+}
+
+/// What's said about it, which is more while it's pointed at, and the ink for that.
+fn named<'a>(ui: &egui::Ui, one: &'a Shown, place: Rect) -> (&'a str, Color32) {
+    let Shown { id, label, face, more, .. } = one;
+    let answer = ui.interact(place, Id::unique(("column", *id)), Sense::hover());
     // One goes before the other comes, so they never cross.
-    let turned = motion::turn(ctx, id("more"), more.is_some() && column.hovered(), motion::QUICK);
-    let words = more.filter(|_| turned > 0.5).unwrap_or(&face.line);
-    ui.painter().text(pos2(top.x, top.y + 141.0), Align2::CENTER_CENTER, words, medium(12.5), QUIET.gamma_multiply((2.0 * turned - 1.0).abs()));
+    let turned = motion::turn(ui.ctx(), Id::unique(("more", *id)), more.is_some() && answer.hovered(), motion::QUICK);
+    let words = more.as_deref().filter(|_| turned > 0.5).unwrap_or(&face.line);
     // For screen readers, which can't see a ring.
     let said = match face.number {
-        Number::Percent(p) => format!("{} {p}%{}", device.name(), if face.bolt { ", charging" } else { "" }),
-        Number::Word(word) if face.line == device.name() => format!("{}: {word}", device.name()),
-        Number::Word(word) => format!("{}: {word} {}", device.name(), face.line),
-        Number::None => format!("{}: {}", device.name(), face.line),
+        Number::Percent(p) => format!("{label} {p}%{}", if face.bolt { ", charging" } else { "" }),
+        Number::Word(word) if face.line == *label => format!("{label}: {word}"),
+        Number::Word(word) => format!("{label}: {word} {}", face.line),
+        Number::None => format!("{label}: {}", face.line),
     };
-    let said = more.map_or(said.clone(), |more| format!("{said}, {more}"));
-    column.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+    let said = more.as_ref().map_or(said.clone(), |more| format!("{said}, {more}"));
+    answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+    (words, QUIET.gamma_multiply((2.0 * turned - 1.0).abs()))
 }
 
-fn mouse(painter: &Painter, at: Pos2, ink: Color32) {
-    paint::rounded(painter, Rect::from_center_size(at, vec2(12.0, 20.0)), 6.0, 2.0, ink);
-    paint::line(painter, &[at + vec2(0.0, -5.5), at + vec2(0.0, -2.0)], false, 2.0, ink);
+fn mouse(painter: &Painter, at: Pos2, size: f32, ink: Color32) {
+    let thick = 2.0 * size.max(0.85);
+    paint::rounded(painter, Rect::from_center_size(at, size * vec2(12.0, 20.0)), 6.0 * size, thick, ink);
+    paint::line(painter, &[at + size * vec2(0.0, -5.5), at + size * vec2(0.0, -2.0)], false, thick, ink);
 }
 
-fn headset(painter: &Painter, at: Pos2, ink: Color32) {
+fn headset(painter: &Painter, at: Pos2, size: f32, ink: Color32) {
+    let thick = 2.0 * size.max(0.85);
     // Over the head from one cup to the other, stopping where they begin so that nothing is drawn twice.
-    let middle = at + vec2(0.0, -0.25);
-    let mut band = vec![middle + vec2(-9.0, 1.2)];
-    band.extend(paint::arc(middle, 9.0, -0.25, 0.25));
-    band.push(middle + vec2(9.0, 1.2));
-    paint::line(painter, &band, false, 2.0, ink);
+    let middle = at + size * vec2(0.0, -0.25);
+    let mut band = vec![middle + size * vec2(-9.0, 1.2)];
+    band.extend(paint::arc(middle, 9.0 * size, -0.25, 0.25));
+    band.push(middle + size * vec2(9.0, 1.2));
+    paint::line(painter, &band, false, thick, ink);
     for side in [-1.0, 1.0] {
-        paint::rounded(painter, Rect::from_center_size(at + vec2(side * 7.25, 5.0), vec2(5.5, 7.5)), 2.3, 2.0, ink);
+        paint::rounded(painter, Rect::from_center_size(at + size * vec2(side * 7.25, 5.0), size * vec2(5.5, 7.5)), 2.3 * size, thick, ink);
     }
 }
 

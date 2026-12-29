@@ -9,7 +9,7 @@ use std::path::Path;
 pub enum Style {
     #[default]
     Ring,
-    /// The mouse around the headset.
+    /// The mice around the headsets, the lowest of each.
     Both,
     Battery,
 }
@@ -55,6 +55,7 @@ pub const REDS: [u8; 3] = [10, 15, 20];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
+    /// Whether that kind is shown at all. A single one among several is switched off where it's kept.
     pub mouse: bool,
     pub headset: bool,
     /// Whether the hours that are left are there without pointing at anything.
@@ -71,7 +72,7 @@ pub struct Prefs {
     pub low_at: u8,
     /// Another one when it's nearly empty.
     pub again: bool,
-    /// One when the mouse is full.
+    /// One when something is full.
     pub full: bool,
     /// For messages, and for switches in the settings.
     pub sound: bool,
@@ -89,20 +90,6 @@ impl Prefs {
             Device::Mouse => self.mouse,
             Device::Headset => self.headset,
         }
-    }
-
-    /// One of the two always stays.
-    pub fn flip(&mut self, device: Device) {
-        let (this, other) = match device {
-            Device::Mouse => (&mut self.mouse, &mut self.headset),
-            Device::Headset => (&mut self.headset, &mut self.mouse),
-        };
-        *this ^= true;
-        *other |= !*this;
-    }
-
-    pub fn shown(&self) -> Vec<Device> {
-        Device::ALL.into_iter().filter(|device| self.shows(*device)).collect()
     }
 
     /// Whatever can't be read is as if it had never been chosen, and the rest still counts.

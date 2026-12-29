@@ -17,14 +17,14 @@ impl Seen {
         self.faults.is_empty()
     }
 
-    /// Only the two makers' devices: what else is plugged in is nobody's business.
+    /// Only devices from makers of mice and headsets: what else is plugged in is nobody's business.
     pub fn report(&self, api: &HidApi) -> String {
         let mut text = String::from("What went wrong:\r\n");
         for fault in &self.faults {
             text += &format!("  {fault}\r\n");
         }
-        text += "\r\nLogitech and HyperX devices found (vendor, product, usage page, usage, name):\r\n";
-        for d in api.device_list().filter(|d| [0x046D, 0x03F0, 0x0951].contains(&d.vendor_id())) {
+        text += "\r\nMice and headsets found, and whatever else is from their makers (vendor, product, usage page, usage, name):\r\n";
+        for d in api.device_list().filter(|d| is_from_a_maker(d.vendor_id())) {
             text += &format!("  {:04X} {:04X} {:04X} {:04X} {}\r\n", d.vendor_id(), d.product_id(), d.usage_page(), d.usage(), d.product_string().unwrap_or("?"));
         }
         text
@@ -37,7 +37,11 @@ impl Seen {
     }
 }
 
-/// It's the same at every check for whoever has only one of the two, and is left alone then.
+pub fn is_from_a_maker(vendor: u16) -> bool {
+    vendor == crate::logitech::LOGITECH || crate::family::every().any(|family| family.maker == vendor)
+}
+
+/// It's the same at every check as long as nothing changes, and is left alone then.
 pub fn note(path: &Path, report: &str) {
     if !std::fs::read(path).is_ok_and(|now| now == report.as_bytes())
         && let Some(folder) = path.parent()

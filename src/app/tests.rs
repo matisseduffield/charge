@@ -28,7 +28,12 @@ impl Screen {
         Self::sized(mouse, headset, 1.0)
     }
 
+    /// A mouse and a headset, as far as they're there.
     pub fn sized(mouse: Reading, headset: Reading, scale: f32) -> Self {
+        Self::of(&[(Device::Mouse, "G Pro X Superlight", mouse), (Device::Headset, "Cloud Alpha Wireless", headset)], scale)
+    }
+
+    pub fn of(devices: &[(Device, &str, Reading)], scale: f32) -> Self {
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!("charge-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let ctx = egui::Context::default();
@@ -37,8 +42,7 @@ impl Screen {
         ctx.enable_accesskit();
         ctx.options_mut(|o| o.warn_on_id_clash = true);
         let mut kept = Kept::default();
-        kept.mouse.hear(mouse, reader::clock(), &Prefs::default());
-        kept.headset.hear(headset, reader::clock(), &Prefs::default());
+        kept.hear(devices.iter().zip(0..).filter(|(one, _)| one.2 != Reading::Missing).map(|(one, at)| found_one(at, *one)).collect(), reader::clock(), &Prefs::default());
         let file = folder.join("charge.json");
         let (reader, asked) = Reader::still(file, kept);
         let (tell, events) = mpsc::channel();
@@ -139,6 +143,12 @@ impl Drop for Screen {
     }
 }
 
+/// One that was just found.
+pub fn found_one(at: usize, (kind, name, reading): (Device, &str, Reading)) -> charge::find::Found {
+    let maker = if kind == Device::Mouse { "046D" } else { "03F0" };
+    charge::find::Found { via: format!("{maker}:{at}"), kind, name: name.into(), link: charge::find::Link::Radio, sure: true, reading }
+}
+
 pub fn level(percent: u8) -> Reading {
     Reading::Level { percent, charging: false }
 }
@@ -157,7 +167,7 @@ fn shows_what_the_design_shows() {
 
 #[test]
 fn every_state_has_words_that_fit() {
-    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "By G HUB"), (Reading::Missing, "Not found"), (Reading::Filling, "Charging")] {
+    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "By G HUB"), (Reading::Filling, "Charging")] {
         let mut s = Screen::with(reading, Reading::Busy);
         s.open(false);
         assert!(s.words().contains(&line), "{reading:?}: {:?}", s.words());
@@ -173,10 +183,10 @@ fn every_state_has_words_that_fit() {
 }
 
 #[test]
-fn without_either_it_says_what_it_works_with_and_looks_again() {
+fn without_any_it_says_so_and_looks_again() {
     let mut s = Screen::with(Reading::Missing, Reading::Missing);
     s.open(false);
-    assert_eq!(s.words(), ["Logitech", "G Pro X Superlight", "HyperX", "Cloud Alpha Wireless", "Look again"]);
+    assert_eq!(s.words(), ["Mouse", "Not found", "Headset", "Not found", "Look again"]);
     assert!(s.delay > Duration::from_secs(3600), "it wants another frame in {:?}", s.delay);
     let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 8.0);
     assert!(s.texts.iter().all(|(_, rect)| sheet.contains_rect(*rect)));
@@ -194,17 +204,19 @@ fn without_either_it_says_what_it_works_with_and_looks_again() {
     s.wait(0.5);
     assert!(s.words().contains(&"Look again"), "{:?}", s.words());
     assert!(s.delay > Duration::from_secs(3600), "it wants another frame in {:?}", s.delay);
-    s.point("Logitech");
-    assert!(s.words().contains(&"Not found"), "{:?}", s.words());
     // Plugged in, it's there at once, and the page is the usual one from then on, also when it's unplugged again.
-    let hear = |s: &Screen, reading| s.app.reader.kept.lock().unwrap().mouse.hear(reading, reader::clock(), &Prefs::default());
+    let hear = |s: &Screen, reading| {
+        let found = if reading == Reading::Missing { Vec::new() } else { vec![found_one(0, (Device::Mouse, "MX Master 3S", reading))] };
+        s.app.reader.kept.lock().unwrap().hear(found, reader::clock(), &Prefs::default());
+    };
     hear(&s, level(72));
     s.wait(1.0);
-    assert_eq!(s.words(), ["72%", "Mouse", "Not found", "Headset"]);
+    assert_eq!(s.words(), ["72%", "Mouse"]);
+    assert!((s.place("Mouse").x - (ROOM + WIDTH / 2.0)).abs() < 1.0, "one alone is in the middle");
     assert_eq!(s.size(), window_size(Page::Rings));
     hear(&s, Reading::Missing);
     s.wait(1.0);
-    assert_eq!(s.words(), ["Unplugged", "Mouse", "Not found", "Headset"]);
+    assert_eq!(s.words(), ["Unplugged", "Mouse"]);
 }
 
 #[test]
@@ -278,7 +290,7 @@ fn pointing_at_a_ring_says_more() {
         // Three hours of use for four points.
         let mut kept = s.app.reader.kept.lock().unwrap();
         for i in 0..=36u64 {
-            kept.mouse.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
+            kept.devices[0].known.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
         }
     }
     s.open(false);
@@ -405,7 +417,7 @@ fn one_of_the_two_always_stays() {
 fn the_time_left_can_always_be_there() {
     let mut s = Screen::with(level(72), level(38));
     for i in 0..=36u64 {
-        s.app.reader.kept.lock().unwrap().mouse.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
+        s.app.reader.kept.lock().unwrap().devices[0].known.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
     }
     s.settings(Section::Devices);
     s.press("Always show the time left");
@@ -621,4 +633,83 @@ fn a_reset_that_isnt_kept_says_so() {
     s.press("Reset");
     let (words, bad, _) = s.app.toast.as_ref().unwrap();
     assert!(*bad && words.starts_with("Couldn’t save"), "{words}");
+}
+
+pub const HOUSE: [(Device, &str, Reading); 9] = [
+    (Device::Mouse, "G Pro X Superlight", Reading::Level { percent: 72, charging: false }),
+    (Device::Headset, "Cloud Alpha Wireless", Reading::Level { percent: 38, charging: false }),
+    (Device::Mouse, "MX Master 3S", Reading::Level { percent: 15, charging: true }),
+    (Device::Headset, "Someone’s very long headphones", Reading::Away),
+    (Device::Mouse, "Viper V3 Pro", Reading::Away),
+    (Device::Headset, "Arctis Nova Pro", Reading::Busy),
+    (Device::Mouse, "Basilisk V3 Pro", Reading::Filling),
+    (Device::Headset, "WH-1000XM5", Reading::Level { percent: 100, charging: false }),
+    (Device::Mouse, "Maya X", Reading::Level { percent: 64, charging: false }),
+];
+
+#[test]
+fn any_number_of_devices_fits() {
+    for scale in [1.0, 1.25, 1.5] {
+        for many in 1..=HOUSE.len() {
+            for time_left in [false, true] {
+                let mut s = Screen::of(&HOUSE[..many], scale);
+                s.app.reader.choose(|prefs| prefs.time_left = time_left).unwrap();
+                s.open(false);
+                assert!(s.delay > Duration::from_secs(3600), "{many} want another frame in {:?}", s.delay);
+                let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 6.0);
+                for (at, (text, rect)) in s.texts.iter().enumerate() {
+                    assert!(sheet.contains_rect(*rect), "{many}: {text} sticks out");
+                    for (other, theirs) in &s.texts[at + 1..] {
+                        assert!(!rect.shrink(0.5).intersects(theirs.shrink(0.5)), "{many}: {text} runs into {other}");
+                    }
+                }
+                s.app.open_settings(Section::Devices);
+                s.wait(1.0);
+                let room = Rect::from_min_size(Pos2::ZERO, SETTINGS).shrink(8.0);
+                for (at, (text, rect)) in s.texts.iter().enumerate() {
+                    assert!(room.contains_rect(*rect), "{many} in the settings: {text} sticks out");
+                    for (other, theirs) in &s.texts[at + 1..] {
+                        assert!(!rect.shrink(1.0).intersects(theirs.shrink(1.0)), "{many} in the settings: {text} runs into {other}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn several_are_told_apart_by_name() {
+    let mut s = Screen::of(&HOUSE[..3], 1.0);
+    s.open(false);
+    // One of each is large, and the rest stands below. Only one of the three is a headset.
+    assert_eq!(s.words(), ["72%", "G Pro X Superlight", "38%", "Headset", "15%", "MX Master 3S"]);
+    s.app.open_settings(Section::Devices);
+    s.wait(1.0);
+    s.press("MX Master 3S");
+    s.escape();
+    s.open(false);
+    assert_eq!(s.words(), ["72%", "Mouse", "38%", "Headset"]);
+    assert!(s.app.reader.kept.lock().unwrap().skips("046D:2"), "it isn't asked either");
+    // How a sleeping one is stands beside its name.
+    let mut s = Screen::of(&HOUSE[..5], 1.0);
+    s.app.reader.kept.lock().unwrap().devices[4].known.last = Some(50);
+    s.open(false);
+    assert!(s.words().contains(&"Viper V3 Pro") && s.words().contains(&"Asleep") && s.words().contains(&"50%"), "{:?}", s.words());
+}
+
+#[test]
+fn those_in_use_are_the_large_ones() {
+    let mut s = Screen::of(&HOUSE[..4], 1.0);
+    s.app.reader.kept.lock().unwrap().devices[3].known.now = Some(level(90));
+    s.open(false);
+    let large = |s: &Screen| s.words().iter().filter(|word| !word.ends_with('%')).take(2).map(|word| word.to_string()).collect::<Vec<_>>();
+    assert_eq!(large(&s), ["G Pro X Superlight", "Cloud Alpha Wireless"]);
+    let size = s.size();
+    // Another mouse goes to the icon, and Windows plays through the other headphones.
+    let vias: Vec<String> = s.app.reader.kept.lock().unwrap().devices.iter().map(|item| item.via.clone()).collect();
+    s.app.reader.kept.lock().unwrap().in_use(Device::Mouse, &vias[2..3]);
+    s.app.reader.kept.lock().unwrap().in_use(Device::Headset, &vias[3..4]);
+    s.wait(1.0);
+    assert_eq!(large(&s), ["MX Master 3S", HOUSE[3].1]);
+    assert!(s.size() == size && s.words().contains(&"Cloud Alpha Wireless") && s.delay > Duration::from_secs(3600));
 }

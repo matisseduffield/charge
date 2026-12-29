@@ -1,9 +1,10 @@
-//! Asks both devices every few minutes, and whenever the popup opens. The icon and the one message are looked after here as
+//! Asks every device now and then, and whenever the popup opens. The icon and the one message are looked after here as
 //! well, since the window sleeps while it's closed.
 
 use charge::{
-    Device, Reading,
-    keep::{Kept, News},
+    Device,
+    find::{Found, Memory},
+    keep::{Kept, News, Told},
     prefs::Prefs,
     ring,
     sounds::Sound,
@@ -23,7 +24,7 @@ pub struct Reader {
     pub kept: Arc<Mutex<Kept>>,
     pub prefs: Arc<Mutex<Prefs>>,
     pub file: PathBuf,
-    /// When both were last asked, in seconds since 1970, or nought.
+    /// When they were last asked, in seconds since 1970, or nought.
     asked: Arc<AtomicU64>,
     /// The settings are there but couldn't be opened yet. What counts meanwhile is never written over them.
     unread: Arc<AtomicBool>,
@@ -32,7 +33,8 @@ pub struct Reader {
 
 impl Reader {
     /// `changed` is called when there's something new to draw.
-    pub fn start(file: PathBuf, changed: impl Fn() + Send + 'static) -> Self {
+    pub fn start(file: PathBuf, changed: impl Fn() + Send + Sync + 'static) -> Self {
+        let changed = Arc::new(changed);
         let levels = Kept::read(&file);
         let mut levels_unread = levels.is_err();
         let kept = Arc::new(Mutex::new(levels.unwrap_or_default()));
@@ -42,9 +44,13 @@ impl Reader {
         let (wake, woken) = mpsc::channel();
         let reader = Self { kept: kept.clone(), prefs: prefs.clone(), file: file.clone(), asked: Arc::default(), unread: unread.clone(), wake };
         let asked = reader.asked.clone();
+        // Where the mouse is that was moved last.
+        let mouse = Arc::new(Mutex::new(None));
+        watch_mouse(&kept, &prefs, &mouse, &changed);
         std::thread::spawn(move || {
             show_icon(&kept.lock().unwrap(), &prefs.lock().unwrap());
             let mut written = kept.lock().unwrap().clone();
+            let mut memory = Memory::default();
             loop {
                 if levels_unread && let Ok(found) = Kept::read(&file) {
                     levels_unread = false;
@@ -57,18 +63,25 @@ impl Reader {
                 if late {
                     show_icon(&kept.lock().unwrap(), &chosen);
                 }
-                let readings = read(&chosen);
+                let hidden = kept.lock().unwrap().clone();
+                // This takes no time, so the right one is large before anyone looks. Asking the devices can take a second.
+                let outputs = if hidden.has_several(Device::Headset, &chosen) { outputs() } else { Vec::new() };
+                if in_use(&kept, &chosen, &outputs, &mouse) && platform::is_open() {
+                    changed();
+                }
+                let found = read(&chosen, &hidden, &mut memory);
                 let first = asked.swap(clock(), Relaxed) == 0;
                 let (before, now, news) = {
                     let mut kept = kept.lock().unwrap();
                     let before = kept.clone();
-                    let mut news = Vec::new();
-                    for (device, reading) in Device::ALL.into_iter().zip(readings) {
-                        let Some(reading) = reading else { continue };
-                        news.extend(kept.of_mut(device).hear(reading, clock(), &chosen).map(|what| (device, reading, what)));
-                    }
+                    let news = kept.hear(found, clock(), &chosen);
+                    // Now it's known which are awake, and which are there at all.
+                    kept.in_use(Device::Headset, &outputs);
+                    kept.in_use(Device::Mouse, mouse.lock().unwrap().as_slice());
                     (before, kept.clone(), news)
                 };
+                // There was only one until now.
+                let now = if outputs.is_empty() && now.has_several(Device::Headset, &chosen) && in_use(&kept, &chosen, &self::outputs(), &mouse) { kept.lock().unwrap().clone() } else { now };
                 if now != before {
                     // What's chosen may have changed while they were asked.
                     let chosen = prefs.lock().unwrap();
@@ -83,11 +96,7 @@ impl Reader {
                 if !levels_unread {
                     write_down(&now, &mut written, &file);
                 }
-                for (device, reading, what) in news {
-                    if let Reading::Level { percent, .. } = reading {
-                        tell(device, percent, what, &chosen);
-                    }
-                }
+                news.iter().for_each(|told| tell(told, &chosen));
                 // Whatever couldn't be read is tried again soon.
                 let minutes = if levels_unread || unread.load(Relaxed) { 1 } else { prefs.lock().unwrap().every };
                 let every = Duration::from_secs(60 * minutes);
@@ -126,17 +135,25 @@ impl Reader {
         Some(self.asked.load(Relaxed)).filter(|at| *at > 0)
     }
 
-    /// Something else was chosen in the settings.
+    #[cfg(test)]
     pub fn choose(&self, change: impl FnOnce(&mut Prefs)) -> Result<(), String> {
+        self.choose_for(|_, prefs| change(prefs))
+    }
+
+    /// Something else was chosen in the settings, maybe for a certain device.
+    pub fn choose_for(&self, change: impl FnOnce(&mut Kept, &mut Prefs)) -> Result<(), String> {
         read_late(&self.prefs, &self.unread, &self.file);
-        let (before, chosen) = {
+        let asked = |kept: &Kept, prefs: &Prefs| (prefs.mouse, prefs.headset, prefs.every, kept.devices.iter().filter(|item| item.hidden).map(|item| item.id).collect::<Vec<_>>());
+        let (before, now, chosen) = {
+            // Always in this order, or two could wait for each other.
+            let mut kept = self.kept.lock().unwrap();
             let mut prefs = self.prefs.lock().unwrap();
-            let before = prefs.clone();
-            change(&mut prefs);
-            (before, prefs.clone())
+            let before = asked(&kept, &prefs);
+            change(&mut kept, &mut prefs);
+            show_icon(&kept, &prefs);
+            (before, asked(&kept, &prefs), prefs.clone())
         };
-        show_icon(&self.kept.lock().unwrap(), &chosen);
-        if (before.shown(), before.every) != (chosen.shown(), chosen.every) {
+        if before != now {
             self.ask_again();
         }
         if self.unread.load(Relaxed) {
@@ -153,6 +170,46 @@ impl Reader {
         let unread = Arc::new(AtomicBool::new(chosen.is_err()));
         (Self { kept: Arc::new(Mutex::new(kept)), prefs: Arc::new(Mutex::new(chosen.unwrap_or_default())), file, asked: Arc::new(AtomicU64::new(clock())), unread, wake }, woken)
     }
+}
+
+/// True if another one is in use than before.
+fn in_use(kept: &Mutex<Kept>, prefs: &Prefs, outputs: &[String], mouse: &Mutex<Option<String>>) -> bool {
+    let mut kept = kept.lock().unwrap();
+    let large = |kept: &Kept| kept.arranged(prefs).0.iter().map(|item| item.id).collect::<Vec<_>>();
+    let before = large(&kept);
+    kept.in_use(Device::Headset, outputs);
+    kept.in_use(Device::Mouse, mouse.lock().unwrap().as_slice());
+    large(&kept) != before
+}
+
+/// Finds out which mouse goes to the icon, if there's more than one.
+fn watch_mouse(kept: &Arc<Mutex<Kept>>, prefs: &Arc<Mutex<Prefs>>, mouse: &Arc<Mutex<Option<String>>>, changed: &Arc<impl Fn() + Send + Sync + 'static>) {
+    let (kept, prefs, mouse, changed) = (kept.clone(), prefs.clone(), mouse.clone(), changed.clone());
+    platform::when_pointed(move || {
+        let chosen = prefs.lock().unwrap().clone();
+        if !kept.lock().unwrap().has_several(Device::Mouse, &chosen) {
+            return;
+        }
+        let (kept, mouse, changed) = (kept.clone(), mouse.clone(), changed.clone());
+        charge::using::mouse(move |place| {
+            *mouse.lock().unwrap() = Some(place);
+            if in_use(&kept, &chosen, &[], &mouse) && platform::is_open() {
+                changed();
+            }
+        });
+    });
+}
+
+#[cfg(not(feature = "pretend"))]
+fn outputs() -> Vec<String> {
+    charge::using::outputs()
+}
+
+/// The one with a star behind it.
+#[cfg(feature = "pretend")]
+fn outputs() -> Vec<String> {
+    let text = std::env::var("CHARGE_PRETEND").unwrap_or_default();
+    text.split_whitespace().enumerate().filter(|(_, word)| word.ends_with('*')).map(|(at, _)| format!("03F0/{at}")).collect()
 }
 
 /// Another try with the settings, if they couldn't be opened before. True if they're there now.
@@ -204,12 +261,14 @@ pub fn play(which: Sound, prefs: &Prefs) {
     }
 }
 
-pub fn tell(device: Device, percent: u8, what: News, prefs: &Prefs) {
+pub fn tell(told: &Told, prefs: &Prefs) {
+    let Told { label, percent, what } = told;
+    let percent = *percent;
     let picture = Picture { size: 64, dots: ring::ring(64, Some(percent), 0.06, 0.13, (prefs.amber, prefs.red)) };
-    let text = if what == News::Low { "Time to charge it." } else { "It can come off the cable." };
-    platform::notify(picture, format!("{} at {percent}%", device.name()), text.into());
+    let text = if *what == News::Low { "Time to charge it." } else { "It can come off the cable." };
+    platform::notify(picture, format!("{label} at {percent}%"), text.into());
     if platform::may_disturb() {
-        play(if what == News::Low { Sound::Low } else { Sound::Full }, prefs);
+        play(if *what == News::Low { Sound::Low } else { Sound::Full }, prefs);
     }
 }
 
@@ -220,26 +279,45 @@ fn show_icon(kept: &Kept, prefs: &Prefs) {
 
 /// Nothing from what isn't shown: it isn't even asked.
 #[cfg(not(feature = "pretend"))]
-fn read(prefs: &Prefs) -> [Option<Reading>; 2] {
-    let Ok(api) = hidapi::HidApi::new() else { return [Some(Reading::Missing); 2] };
+fn read(prefs: &Prefs, kept: &Kept, memory: &mut Memory) -> Vec<Found> {
+    let Ok(api) = hidapi::HidApi::new() else { return Vec::new() };
     let mut seen = charge::seen::Seen::default();
-    let readings = [prefs.mouse.then(|| charge::mouse::read(&api, &mut seen)), prefs.headset.then(|| charge::headset::read(&api, &mut seen))];
+    let found = charge::find::scan(&api, memory, &mut seen, &|kind| prefs.shows(kind), &|via| kept.skips(via));
+    if found.is_empty() && kept.devices.is_empty() {
+        seen.failed("nothing here that Charge knows how to ask".into());
+    }
     seen.write(&api, platform::documents().map(|folder| folder.join(charge::NAME).join("seen.txt")));
-    readings
+    found
 }
 
-/// Two words from `CHARGE_PRETEND`, such as "72 38+": a level, one with a plus while charging, or away, busy, filling, missing.
+/// Words from `CHARGE_PRETEND`, such as "72 38+" for a mouse and a headset, or "mouse/MX_Master_3/72 headset/Arctis_7/38+" for any
+/// number of them. After that comes a level, with a plus while it charges, or away, busy, filling or missing. A star at the very end is for
+/// the headphones that Windows plays through.
 #[cfg(feature = "pretend")]
-fn read(prefs: &Prefs) -> [Option<Reading>; 2] {
+fn read(prefs: &Prefs, _: &Kept, _: &mut Memory) -> Vec<Found> {
+    use charge::{Device, Reading, find::Link};
     let text = std::env::var("CHARGE_PRETEND").unwrap_or_else(|_| "72 38".into());
-    let mut words = text.split_whitespace().map(|word| match word {
-        "away" => Reading::Away,
-        "busy" => Reading::Busy,
-        "filling" => Reading::Filling,
-        "missing" => Reading::Missing,
-        level => Reading::Level { percent: level.trim_end_matches('+').parse().unwrap_or(0), charging: level.ends_with('+') },
-    });
-    [prefs.mouse, prefs.headset].map(|shown| words.next().or(Some(Reading::Missing)).filter(|_| shown))
+    let mut found = Vec::new();
+    for (at, word) in text.split_whitespace().enumerate() {
+        let word = word.trim_end_matches('*');
+        let parts: Vec<&str> = word.split('/').collect();
+        let (kind, name, level) = match parts[..] {
+            [kind, name, level] => (if kind == "mouse" { Device::Mouse } else { Device::Headset }, name.replace('_', " "), level),
+            _ if at == 0 => (Device::Mouse, "G Pro X Superlight".into(), word),
+            _ => (Device::Headset, "Cloud Alpha Wireless".into(), word),
+        };
+        let reading = match level {
+            "away" => Reading::Away,
+            "busy" => Reading::Busy,
+            "filling" => Reading::Filling,
+            "missing" => continue,
+            level => Reading::Level { percent: level.trim_end_matches('+').parse().unwrap_or(0), charging: level.ends_with('+') },
+        };
+        if prefs.shows(kind) {
+            found.push(Found { via: format!("{}/{at}", if kind == Device::Mouse { "046D" } else { "03F0" }), kind, name, link: Link::Radio, sure: true, reading });
+        }
+    }
+    found
 }
 
 #[cfg(test)]

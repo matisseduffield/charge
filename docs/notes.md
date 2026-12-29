@@ -1,35 +1,57 @@
 # Notes on Charge
 
-How full the mouse and the headset are: a tiny ring on the Windows taskbar, and two bigger ones when you click it. One program,
+How full your mice and headsets are: a tiny ring on the Windows taskbar, and a bigger one for each when you click it. One program,
 no installer, and online only to look for new versions if that's switched on. Written in Rust.
 
 - **Click** the icon for the popup. **Right-click** for Settings, Start with Windows and Quit.
-- The tiny ring is the lower of the two that are on. Green from 50, amber from 20, red below.
+- The tiny ring is the lowest of those that are on. Green from 50, amber from 20, red below.
 - One silent message at 15%, once for each discharge.
-- Both are asked every 5 minutes and whenever the popup opens. In between it uses no processor time.
+- They're asked every 5 minutes and whenever the popup opens. In between it uses no processor time.
 - Point at a ring for roughly how many hours of use are left (after 2 hours of use and 3 points gone), or when it was last seen.
 - A sleeping mouse keeps its last level. A headset that's off is a ring of dots that says Off.
-- Without either of them, ever, the popup has an empty ring for each one it works with, and a button to look again. One that was never there says
-  Not found; one that was there before says Unplugged.
+- With three or more, two have a large ring: the mouse in use and the headphones that Windows plays through. The rest stand on lines below, nine in all.
+  One of a kind is called Mouse or Headset, several go by their names.
+- Without any, the popup has two empty rings and a button to look again. One that's gone says Unplugged, but only if nothing else of its kind is
+  there. After two months it's forgotten.
 - The Cloud Alpha doesn't tell its level while it charges, so then there's only a bolt.
 - The icon is put on the taskbar again 5, 15, 45 and 120 seconds after the start, and at every check, as a taskbar that starts later loses it.
 
 ## Settings
 
-- **Devices**: show the mouse or the headset (one always stays, and what isn't shown isn't asked), always show the time left.
-- **Taskbar icon**: a ring, both rings, or a battery; whose level it shows; where amber and red begin.
-- **Messages**: low battery and at how much, when the mouse is full, once more at 5%. Try it shows one.
+- **Devices**: which ones are shown (one always stays, and what isn't shown isn't asked), always show the time left. "Something missing? Tell us" opens
+  a new issue on GitHub in the browser, with the numbers of the mice and headsets that are plugged in already filled in. Charge itself sends nothing.
+- **Taskbar icon**: a ring, both kinds as two rings, or a battery; whose level it shows; where amber and red begin.
+- **Messages**: low battery and at how much, when something is full, once more at 5%. Try it shows one.
 - **General**: start with Windows, how often to check, check now, sounds (off), reset.
 
 ## Devices
 
-- Logitech G Pro X Superlight, through a Lightspeed receiver (046D: C539, C53A, C547, C54D) or by cable (C094, C09B). `src/mouse.rs`
-- HyperX Cloud Alpha Wireless, through its dongle (03F0:098D). `src/headset.rs`
+[devices.md](devices.md) has them all; `cargo run --example devices > docs/devices.md` writes it from the lists in the code. Only the G Pro X Superlight
+(`src/logitech.rs`) and the Cloud Alpha Wireless (`src/headset.rs`) were tried on the real thing. The rest is written from what others found
+out, and tested with made-up answers.
 
-They're only asked questions; nothing in them is changed. If one isn't found, what was seen instead is written to `Documents\Charge\seen.txt`, wherever Documents is, and only when that
-has changed.
+- `src/find.rs` looks for everything that's plugged in or connected, and `src/family.rs` is what the lists have in common: for each maker's number and
+  product number, which path to ask on and how. Each maker has a file.
+- `src/bluetooth.rs` and `src/windows.rs` look up what Windows itself was told by Bluetooth devices. `src/standard.rs` reads the battery field of the
+  USB standard.
+- A model is only asked if its number is on a list, and only what's written down about it. `tests/questions.txt` has the first thing that's sent to each
+  family, and a test fails if anything else goes out. Those that would have to be switched over first are left out.
+- `src/using.rs` finds out which are in use, and only looks if there are several of a kind. For headphones that's Windows' own output, or whatever else is
+  being played on if that belongs to no headset, as with Sonar. For a mouse, Windows says which one moved while it's on its way to the icon: only which, not
+  where to, and it stops listening after the first. If neither can be told it stays as it was, and a headset that's off makes room for one that's on.
+- `src/keep.rs` makes sure that a mouse on its cable and the same mouse behind its receiver are one, and remembers each by name.
+- A few headsets lose their connection when they're asked often. Those are asked every five minutes at most.
 
-`cargo run --example probe` asks both once, `raw` shows the bare bytes, and `wait 10` keeps asking for ten minutes.
+They're only asked questions; nothing in them is changed. If nothing's found or one won't answer, what was seen instead is written to
+`Documents\Charge\seen.txt`, wherever Documents is, and only when that has changed.
+
+Whose work it's built on: [HeadsetControl](https://github.com/Sapd/HeadsetControl), [Solaar](https://github.com/pwr-Solaar/Solaar),
+[openrazer](https://github.com/openrazer/openrazer), [rivalcfg](https://github.com/flozz/rivalcfg), [ckb-next](https://github.com/ckb-next/ckb-next),
+[g-helper](https://github.com/seerge/g-helper), [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor), OpenMouse,
+[mow](https://github.com/korkje/mow), and santeri3700's notes on the Pulsefire Dart. They found out how these devices answer. No code of theirs is in Charge; the list of
+Razer's mice is from [razer-battery-report](https://github.com/xzeldon/razer-battery-report) (MIT).
+
+`cargo run --example probe` asks everything once, `raw` shows the bare bytes of those two, and `wait 10` keeps asking for ten minutes.
 
 ## Where things are
 
@@ -52,7 +74,8 @@ has changed.
 Pictures of every page, without a window: `CHARGE_PICTURES=<folder> cargo test pictures -- --ignored`.
 
 Made-up devices for pictures: `cargo build --features pretend`, then set `CHARGE_PRETEND` to two of a level such as `72`, `64+` (charging),
-`filling`, `away`, `busy` or `missing`.
+`filling`, `away`, `busy` or `missing`, or to any number of `mouse/MX_Master_3S/72` and `headset/Arctis_7/38+`. A star at the end, as in `headset/Arctis_7/38*`, is for the one
+that Windows plays through.
 
 If the gnu toolchain finds no matching linker, LLVM-MinGW works when it's told outright:
 `RUSTFLAGS="-C link-self-contained=yes -C linker=<llvm-mingw>/bin/x86_64-w64-mingw32-clang.exe -C dlltool=<llvm-mingw>/bin/x86_64-w64-mingw32-dlltool.exe"`.
@@ -64,7 +87,7 @@ Font: Inter (SIL Open Font License, see `popup/FONT-LICENSE.txt`).
 
 ## From voltage to percent
 
-The Superlights say how full they are themselves. Some other Logitech mice only give a voltage, and `src/mouse.rs` has a table for those.
+The Superlights say how full they are themselves. Some other Logitech mice only give a voltage, and `src/logitech.rs` has a table for those.
 `tools/curve.py` works it out from published data on the usual kind of small battery (Ramadass et al., 2004) with
 [PyBaMM](https://github.com/pybamm-team/PyBaMM). While such a mouse charges, only a bolt is shown: the charger lifts the voltage, so it would
 read as fuller than it is. Such a mouse never says that it's full either.

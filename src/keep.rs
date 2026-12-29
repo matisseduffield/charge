@@ -1,8 +1,10 @@
-//! What is known about both devices, what of it is shown, and what is kept for next time.
+//! What is known about each device, what of it is shown, and what is kept for next time.
 
 use crate::{
     Device, Reading,
     disk,
+    family,
+    find::{Found, Link},
     prefs::{Follow, Prefs},
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,10 @@ const REFILLED: u8 = 10;
 const FULL: u8 = 98;
 /// How long it has to have been on, in seconds, and how much has to be gone, before guessing how long the rest will last.
 const ENOUGH: (u64, u8) = (2 * 3600, 3);
+/// What hasn't been plugged in for this long, in seconds, is forgotten.
+const FORGOTTEN: u64 = 60 * 24 * 3600;
+/// More than anyone has.
+const MOST: usize = 32;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -122,8 +128,9 @@ impl Known {
         }
     }
 
-    pub fn face(&self, device: Device) -> Face {
-        let name = || device.name().to_owned();
+    /// `name` is what stands below it, and `other` the program that may be holding it.
+    pub fn face(&self, device: Device, name: &str, other: &str) -> Face {
+        let name = || name.to_owned();
         let away = |word, line| Face { ring: None, number: Number::Word(word), bolt: false, awake: false, line };
         match self.now {
             Some(Reading::Level { percent, charging }) => Face { ring: Some(percent), number: Number::Percent(percent), bolt: charging, awake: true, line: name() },
@@ -135,7 +142,7 @@ impl Known {
                 None => away("Asleep", name()),
             },
             Some(Reading::Away) => away("Off", name()),
-            Some(Reading::Busy) => away("In use", format!("By {}", if device == Device::Mouse { "G HUB" } else { "NGENUITY" })),
+            Some(Reading::Busy) => away("In use", format!("By {other}")),
             // It can only have been unplugged if it was ever there.
             Some(Reading::Missing) => away(if self.last.is_some() { "Unplugged" } else { "Not found" }, name()),
             // Something shows at once, and is put right within a second.
@@ -168,73 +175,380 @@ pub struct Face {
     pub line: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// A mouse or a headset that has been there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub kind: Device,
+    /// What it calls itself. Empty if it never said.
+    #[serde(default)]
+    pub name: String,
+    /// The path it was last found on.
+    #[serde(default)]
+    pub via: String,
+    /// It wasn't there the last time.
+    #[serde(default)]
+    pub gone: bool,
+    /// Switched off in the settings, while others of its kind aren't.
+    #[serde(default)]
+    pub hidden: bool,
+    /// The one of its kind that was last seen in use.
+    #[serde(default)]
+    pub main: bool,
+    /// Its own number, so that what's drawn can tell it from the others.
+    #[serde(default)]
+    pub id: u32,
+    /// When it was last there, to the day.
+    #[serde(default)]
+    pub seen: u64,
+    #[serde(flatten)]
+    pub known: Known,
+}
+
+impl Item {
+    pub fn new(kind: Device, name: &str, via: &str, known: Known) -> Self {
+        Self { kind, name: name.into(), via: via.into(), gone: false, hidden: false, main: false, id: 0, seen: 0, known }
+    }
+
+    fn is_there(&self) -> bool {
+        match self.known.now {
+            Some(now) => now != Reading::Missing,
+            None => !self.gone,
+        }
+    }
+
+    /// Nothing speaks against it being in use now.
+    fn is_awake(&self) -> bool {
+        !matches!(self.known.now, Some(Reading::Away | Reading::Missing))
+    }
+
+    /// The program of its maker's, which may keep others from asking.
+    fn program(&self) -> &'static str {
+        match self.via.get(..4) {
+            Some("046D" | "9886") => "G HUB",
+            Some("03F0" | "0951") => "NGENUITY",
+            Some("1532") => "Synapse",
+            Some("1038") => "SteelSeries GG",
+            Some("1B1C") => "iCUE",
+            Some("0B05") => "Armoury Crate",
+            _ => "another app",
+        }
+    }
+
+    pub fn face(&self, label: &str) -> Face {
+        self.known.face(self.kind, label, self.program())
+    }
+
+    /// Its name, or what it is if that's all there is to say.
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() { self.kind.name() } else { &self.name }
+    }
+}
+
+/// Something there should be a message about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Told {
+    pub label: String,
+    pub percent: u8,
+    pub what: News,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kept {
-    pub mouse: Known,
-    pub headset: Known,
+    pub devices: Vec<Item>,
     /// Where the popup was opened last.
     pub anchor: Option<(i32, i32)>,
 }
 
 impl Kept {
-    pub fn of(&self, device: Device) -> &Known {
-        match device {
-            Device::Mouse => &self.mouse,
-            Device::Headset => &self.headset,
+    /// What the popup shows: everything that's there, and what's gone only if nothing of its kind is. Mice come first.
+    pub fn shown(&self, prefs: &Prefs) -> Vec<&Item> {
+        let mut all = Vec::new();
+        for kind in Device::ALL.into_iter().filter(|kind| prefs.shows(*kind)) {
+            let mine = || self.devices.iter().filter(move |item| item.kind == kind && !item.hidden);
+            if mine().any(Item::is_there) {
+                all.extend(mine().filter(|item| item.is_there()));
+            } else {
+                // The first of those that were there last.
+                all.extend(mine().rev().max_by_key(|item| item.seen.max(item.known.at)));
+            }
+        }
+        all
+    }
+
+    /// The same for the popup: the two that are large, and then the rest. The large ones are the mouse and the headphones in use.
+    pub fn arranged(&self, prefs: &Prefs) -> (Vec<&Item>, Vec<&Item>) {
+        let shown = self.shown(prefs);
+        let [mut mice, mut headsets] = Device::ALL.map(|kind| Self::of(&shown, kind));
+        // A mouse falls asleep while it's in use. Windows goes on playing to a headset that was switched off.
+        mice.sort_by_key(|item| (!item.main, !item.is_awake()));
+        headsets.sort_by_key(|item| (!item.is_awake(), !item.main));
+        let first = if headsets.is_empty() { 2 } else if mice.is_empty() { 0 } else { 1 };
+        let more_mice = mice.split_off(first.min(mice.len()));
+        let more_headsets = headsets.split_off((2 - first).min(headsets.len()));
+        (mice.into_iter().chain(headsets).collect(), more_mice.into_iter().chain(more_headsets).collect())
+    }
+
+    /// There's more than one to choose between.
+    pub fn has_several(&self, kind: Device, prefs: &Prefs) -> bool {
+        Self::of(&self.shown(prefs), kind).len() > 1
+    }
+
+    /// Takes in where the one that's in use is, the likeliest place first. See `using::place`. If none of them is there it stays as it was.
+    pub fn in_use(&mut self, kind: Device, places: &[String]) {
+        if let Some(id) = places.iter().find_map(|place| self.at(kind, place)) {
+            for item in self.devices.iter_mut().filter(|item| item.kind == kind) {
+                item.main = item.id == id;
+            }
         }
     }
 
-    pub fn of_mut(&mut self, device: Device) -> &mut Known {
-        match device {
-            Device::Mouse => &mut self.mouse,
-            Device::Headset => &mut self.headset,
+    fn at(&self, kind: Device, place: &str) -> Option<u32> {
+        let mine = || self.devices.iter().filter(|item| item.kind == kind && !item.hidden && item.is_there());
+        let here: Vec<&Item> = mine().filter(|item| item.via.strip_prefix(place).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#']))).collect();
+        if here.is_empty() {
+            // A mouse on its cable is another product than behind its receiver. That's it, if nothing else of that maker's can be meant.
+            let mut near = mine().filter(|item| !place.starts_with("bt/") && item.via.get(..4) == place.get(..4) && item.is_awake());
+            return near.next().filter(|_| near.next().is_none()).map(|item| item.id);
+        }
+        // Of several behind one receiver it's one that's awake, and the same as before if that can be.
+        let best = here.iter().min_by_key(|item| (!item.is_awake(), !item.main))?;
+        (here.len() == 1 || best.is_awake() || best.main).then_some(best.id)
+    }
+
+    /// What the settings show: those that are switched off as well.
+    pub fn listed(&self) -> Vec<&Item> {
+        let all = Prefs { mouse: true, headset: true, ..Default::default() };
+        let there = Self { devices: self.devices.iter().map(|item| Item { hidden: false, ..item.clone() }).collect(), anchor: None };
+        let ids: Vec<u32> = there.shown(&all).iter().map(|item| item.id).collect();
+        ids.into_iter().filter_map(|id| self.devices.iter().find(|item| item.id == id)).collect()
+    }
+
+    /// What it's called next to these: only what it is, as long as there's no other of its kind.
+    pub fn label(item: &Item, among: &[&Item]) -> String {
+        if among.iter().filter(|other| other.kind == item.kind).count() > 1 { item.title().into() } else { item.kind.name().into() }
+    }
+
+    pub fn is_on(item: &Item, prefs: &Prefs) -> bool {
+        prefs.shows(item.kind) && !item.hidden
+    }
+
+    /// Switches one on or off. One of them always stays: with two, it's the other.
+    pub fn flip(&mut self, id: u32, prefs: &mut Prefs) {
+        let listed: Vec<(u32, Device)> = self.listed().iter().map(|item| (item.id, item.kind)).collect();
+        let Some((_, kind)) = listed.iter().find(|(other, _)| *other == id).copied() else { return };
+        let was_on = |kept: &Self, prefs: &Prefs| kept.devices.iter().any(|item| item.id == id && Self::is_on(item, prefs));
+        self.turn(id, kind, !was_on(self, prefs), prefs);
+        if !self.listed().iter().any(|item| Self::is_on(item, prefs)) {
+            let (id, kind) = match listed.iter().find(|(other, _)| *other != id) {
+                Some(other) if listed.len() == 2 => *other,
+                _ => (id, kind),
+            };
+            self.turn(id, kind, true, prefs);
         }
     }
 
-    /// Neither has ever been there, so there's nothing to say about either.
-    pub fn is_bare(&self) -> bool {
-        Device::ALL.into_iter().map(|device| self.of(device)).all(|known| known.last.is_none() && known.now == Some(Reading::Missing))
+    fn turn(&mut self, id: u32, kind: Device, on: bool, prefs: &mut Prefs) {
+        let alone = self.listed().iter().filter(|item| item.kind == kind).count() == 1;
+        let whole = match kind {
+            Device::Mouse => &mut prefs.mouse,
+            Device::Headset => &mut prefs.headset,
+        };
+        // The switch for all of a kind also counts for those that are yet to come.
+        let others_too = on && !*whole && !alone;
+        if alone || on {
+            *whole = on;
+        }
+        for item in self.devices.iter_mut().filter(|item| item.kind == kind) {
+            if item.id == id {
+                item.hidden = !alone && !on;
+            } else if others_too {
+                item.hidden = true;
+            }
+        }
+    }
+
+    /// Whether this path is left alone, because what's on it is switched off.
+    pub fn skips(&self, via: &str) -> bool {
+        self.devices.iter().any(|item| item.hidden && item.via == via)
+    }
+
+    /// Takes in everything that was found, and when. What was there before and wasn't found now is gone.
+    pub fn hear(&mut self, found: Vec<Found>, when: u64, prefs: &Prefs) -> Vec<Told> {
+        let found = self.joined(found);
+        let places = self.places(found.iter().map(|new| (new.kind, new.name.as_str(), new.via.as_str())));
+        let mut here = vec![false; self.devices.len()];
+        let mut news = Vec::new();
+        for (new, place) in found.into_iter().zip(places) {
+            let place = match place {
+                Some(place) => place,
+                // Whether anything's behind a receiver that says nothing isn't known until it answers.
+                None if !new.sure && !new.is_live() || self.devices.len() >= MOST => continue,
+                None => self.add(Item::new(new.kind, "", "", Known::default())),
+            };
+            here.resize(self.devices.len(), false);
+            here[place] = true;
+            let item = &mut self.devices[place];
+            if !new.name.is_empty() && (item.name.is_empty() || !family::says_little(&new.via, &new.name)) {
+                item.name = new.name;
+            }
+            if item.via.is_empty() || new.link != Link::Cable {
+                item.via = new.via;
+            }
+            item.gone = false;
+            // Not at each check, as it's written down each time.
+            if when.abs_diff(item.seen) > 24 * 3600 {
+                item.seen = when;
+            }
+            if Self::is_on(item, prefs)
+                && let Some(what) = item.known.hear(new.reading, when, prefs)
+                && let Reading::Level { percent, .. } = new.reading
+            {
+                news.push((item.id, percent, what));
+            }
+        }
+        for (item, here) in self.devices.iter_mut().zip(here) {
+            if !here && Self::is_on(item, prefs) {
+                item.known.hear(Reading::Missing, when, prefs);
+                item.gone = true;
+            }
+        }
+        let newest = self.devices.iter().map(|item| item.seen.max(item.known.at)).max();
+        self.devices.retain(|item| {
+            let last = item.seen.max(item.known.at);
+            !item.gone || Some(last) == newest || when.saturating_sub(last) < FORGOTTEN
+        });
+        let shown = self.shown(prefs);
+        let label = |id| shown.iter().find(|item| item.id == id).map(|item| Self::label(item, &shown));
+        news.into_iter().filter_map(|(id, percent, what)| Some(Told { label: label(id)?, percent, what })).collect()
+    }
+
+    /// Which of the known ones each of these is.
+    fn places<'a>(&self, new: impl Iterator<Item = (Device, &'a str, &'a str)>) -> Vec<Option<usize>> {
+        let ways: [fn(&Item, &str, &str) -> bool; 4] = [
+            |item, name, via| item.via == via && item.name == name,
+            // It may not have said its name this time, or never before.
+            |item, name, via| item.via == via && (item.name.is_empty() || name.is_empty() || family::says_little(via, name) || family::says_little(via, &item.name)),
+            // By cable now, or on another receiver.
+            |item, name, _| !name.is_empty() && item.name == name,
+            // From before there were names.
+            |item, _, _| item.via.is_empty() && item.name.is_empty(),
+        ];
+        let new: Vec<_> = new.collect();
+        let mut places = vec![None; new.len()];
+        for fits in ways {
+            for (at, (kind, name, via)) in new.iter().enumerate() {
+                if places[at].is_none() {
+                    places[at] = (0..self.devices.len()).find(|place| self.devices[*place].kind == *kind && !places.contains(&Some(*place)) && fits(&self.devices[*place], name, via));
+                }
+            }
+        }
+        places
+    }
+
+    fn add(&mut self, item: Item) -> usize {
+        let id = self.devices.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+        self.devices.push(Item { id, ..item });
+        self.devices.len() - 1
+    }
+
+    /// While it charges, a mouse is there by cable as well as behind its receiver. That's one mouse.
+    fn joined(&self, mut found: Vec<Found>) -> Vec<Found> {
+        let mut at = 0;
+        while at < found.len() {
+            let Some(other) = (found[at].link == Link::Cable).then(|| self.other_half(&found, at)).flatten() else {
+                at += 1;
+                continue;
+            };
+            let cable = found.remove(at);
+            let radio = &mut found[other - usize::from(other > at)];
+            if cable.is_live() {
+                radio.reading = cable.reading;
+            }
+            if !cable.name.is_empty() {
+                radio.name = cable.name;
+            }
+            radio.sure |= cable.sure;
+        }
+        found
+    }
+
+    /// The same one as this, which is on a cable, but behind its receiver.
+    fn other_half(&self, found: &[Found], at: usize) -> Option<usize> {
+        let cable = &found[at];
+        let others = || (0..found.len()).filter(|i| found[*i].link != Link::Cable && found[*i].kind == cable.kind);
+        if !cable.name.is_empty()
+            && let Some(same) = others().find(|i| found[*i].name == cable.name)
+        {
+            return Some(same);
+        }
+        // Its receiver doesn't say who's away. If it's the only one from the same maker, it's this one, unless it's known to be another.
+        let unnamed = |via: &str, name: &str| name.is_empty() || name == cable.name || family::says_little(via, name);
+        let mut away = others().filter(|i| {
+            let new = &found[*i];
+            new.reading == Reading::Away && new.via.get(..4) == cable.via.get(..4) && unnamed(&new.via, &new.name) && self.devices.iter().filter(|item| item.via == new.via).all(|item| unnamed(&item.via, &item.name))
+        });
+        let one = away.next().filter(|_| cable.is_live())?;
+        away.next().is_none().then_some(one)
+    }
+
+    /// There's a mouse as well as a headset to choose between.
+    pub fn has_both(&self, prefs: &Prefs) -> bool {
+        let shown = self.shown(prefs);
+        Device::ALL.into_iter().all(|kind| shown.iter().any(|item| item.kind == kind))
+    }
+
+    /// There's nothing to say about anything.
+    pub fn is_bare(&self, prefs: &Prefs) -> bool {
+        self.shown(prefs).is_empty()
     }
 
     /// The level the icon shows.
     pub fn level(&self, prefs: &Prefs) -> Option<u8> {
-        match prefs.follow {
-            Follow::Mouse if prefs.mouse => self.mouse.last,
-            Follow::Headset if prefs.headset => self.headset.last,
-            _ => self.lowest(&prefs.shown()),
-        }
+        let shown = self.shown(prefs);
+        let only = match prefs.follow {
+            Follow::Mouse => Self::of(&shown, Device::Mouse),
+            Follow::Headset => Self::of(&shown, Device::Headset),
+            Follow::Lowest => Vec::new(),
+        };
+        Self::lowest(if only.is_empty() { &shown } else { &only })
     }
 
-    /// The lower of the two: of those that are on, a sleeping mouse included, or else of what was last known.
-    pub fn lowest(&self, of: &[Device]) -> Option<u8> {
-        let on = of.iter().filter_map(|d| match (self.of(*d).now, d) {
+    pub fn of<'a>(all: &[&'a Item], kind: Device) -> Vec<&'a Item> {
+        all.iter().copied().filter(|item| item.kind == kind).collect()
+    }
+
+    /// The lowest: of those that are on, a sleeping mouse included, or else of what was last known.
+    pub fn lowest(of: &[&Item]) -> Option<u8> {
+        let on = of.iter().filter_map(|item| match (item.known.now, item.kind) {
             (Some(Reading::Level { percent, .. }), _) => Some(percent),
-            (Some(Reading::Away), Device::Mouse) => self.mouse.last,
+            (Some(Reading::Away), Device::Mouse) => item.known.last,
             _ => None,
         });
-        on.min().or_else(|| of.iter().filter_map(|d| self.of(*d).last).min())
+        on.min().or_else(|| of.iter().filter_map(|item| item.known.last).min())
     }
 
     /// When pointing at the icon.
     pub fn words(&self, prefs: &Prefs) -> String {
-        let one = |device: Device| {
-            let face = self.of(device).face(device);
-            let name = device.name();
+        let shown = self.shown(prefs);
+        // There's only room for the first few.
+        let (large, rest) = self.arranged(prefs);
+        let one = |item: &&Item| {
+            let name = Self::label(item, &shown);
+            let face = item.face(&name);
             match face.number {
                 Number::Percent(p) if face.bolt => format!("{name} {p}%, charging"),
                 Number::Percent(p) => format!("{name} {p}%"),
                 Number::None if face.bolt => format!("{name} charging"),
                 Number::Word(_) | Number::None => {
                     let why = if let Number::Word(word) = face.number { word.to_lowercase() } else { "off".into() };
-                    match self.of(device).last {
+                    match item.known.last {
                         Some(last) => format!("{name} {why}, last {last}%"),
                         None => format!("{name} {why}"),
                     }
                 }
             }
         };
-        prefs.shown().into_iter().map(one).collect::<Vec<_>>().join("\n")
+        if shown.is_empty() { "No mouse or headset found".into() } else { large.iter().chain(&rest).map(one).collect::<Vec<_>>().join("\n") }
     }
 
     /// Whatever can't be read, such as something a later version wrote, is left out and the rest still counts.
@@ -245,28 +559,54 @@ impl Kept {
     /// An error if the file is there but can't be opened.
     pub fn read(path: &Path) -> std::io::Result<Self> {
         let Some(all) = disk::read(path)? else { return Ok(Self::default()) };
-        fn part<T: serde::de::DeserializeOwned + Default>(all: &serde_json::Value, name: &str) -> T {
-            all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+        let anchor = all.get("anchor").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
+        let mut kept = Self { devices: Vec::new(), anchor };
+        if let Some(devices) = all.get("devices").and_then(|v| v.as_array()) {
+            for item in devices.iter().filter_map(|v| serde_json::from_value::<Item>(v.clone()).ok()).take(MOST) {
+                if kept.devices.iter().any(|other| other.id == item.id) {
+                    kept.add(item);
+                } else {
+                    kept.devices.push(item);
+                }
+            }
+        } else {
+            // Up to 0.4 there was one of each, and nothing was said about which.
+            for (kind, name) in [(Device::Mouse, "mouse"), (Device::Headset, "headset")] {
+                if let Some(known) = all.get(name).and_then(|v| serde_json::from_value::<Known>(v.clone()).ok()).filter(|known| known.last.is_some()) {
+                    kept.add(Item::new(kind, "", "", known));
+                }
+            }
         }
-        let mut kept = Self { mouse: part(&all, "mouse"), headset: part(&all, "headset"), anchor: part(&all, "anchor") };
-        for device in Device::ALL {
-            let known = kept.of_mut(device);
-            known.last = known.last.filter(|last| *last <= 100);
+        for item in &mut kept.devices {
+            item.known.last = item.known.last.filter(|last| *last <= 100);
         }
         Ok(kept)
     }
 
     /// Read later than it should have been: what was heard or done meanwhile still counts.
-    pub fn after(self, meanwhile: &Self) -> Self {
-        let one = |known: Known, new: &Known| match new.at {
-            0 => Known { now: new.now, ..known },
-            at => Known { last: new.last, at, now: new.now, ..known },
-        };
-        Self { mouse: one(self.mouse, &meanwhile.mouse), headset: one(self.headset, &meanwhile.headset), anchor: meanwhile.anchor.or(self.anchor) }
+    pub fn after(mut self, meanwhile: &Self) -> Self {
+        let places = self.places(meanwhile.devices.iter().map(|item| (item.kind, item.name.as_str(), item.via.as_str())));
+        for (new, place) in meanwhile.devices.iter().zip(places) {
+            let Some(place) = place else {
+                self.add(new.clone());
+                continue;
+            };
+            let old = self.devices[place].clone();
+            let known = match new.known.at {
+                0 => Known { now: new.known.now, ..old.known },
+                at => Known { last: new.known.last, at, now: new.known.now, ..old.known },
+            };
+            self.devices[place] = Item { id: old.id, hidden: old.hidden || new.hidden, main: old.main, known, ..new.clone() };
+        }
+        self.anchor = meanwhile.anchor.or(self.anchor);
+        self
     }
 
     /// Written beside the old one first, so there's always a whole one.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        disk::write(path, &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
+        // One of each also stands where versions up to 0.4 look for it, should one of those be put back.
+        let first = |kind| self.devices.iter().filter(|item| item.kind == kind).min_by_key(|item| (item.gone, item.hidden, !item.main)).map(|item| item.known.clone()).unwrap_or_default();
+        let all = serde_json::json!({ "devices": self.devices, "mouse": first(Device::Mouse), "headset": first(Device::Headset), "anchor": self.anchor });
+        disk::write(path, &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)
     }
 }

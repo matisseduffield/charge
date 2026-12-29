@@ -143,6 +143,13 @@ struct Shell {
 }
 static SHELL: OnceLock<Shell> = OnceLock::new();
 
+static POINTED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs whenever the pointer moves over the icon, on the thread that looks after it.
+pub fn when_pointed(run: impl Fn() + Send + Sync + 'static) {
+    let _ = POINTED.set(Box::new(run));
+}
+
 fn tray_window() -> HWND {
     TRAY_WINDOW.load(Relaxed) as HWND
 }
@@ -863,12 +870,17 @@ pub fn wants_calm() -> bool {
 unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let Some(shell) = SHELL.get() else { return unsafe { DefWindowProcW(hwnd, message, w, l) } };
     match message {
-        TRAY => match l as u32 {
-            WM_LBUTTONUP => clicked(shell, false),
-            WM_RBUTTONUP => clicked(shell, true),
-            WM_MBUTTONUP => (shell.tell)(Event::Middle),
-            _ => {}
-        },
+        TRAY => {
+            if let Some(run) = POINTED.get() {
+                run();
+            }
+            match l as u32 {
+                WM_LBUTTONUP => clicked(shell, false),
+                WM_RBUTTONUP => clicked(shell, true),
+                WM_MBUTTONUP => (shell.tell)(Event::Middle),
+                _ => {}
+            }
+        }
         OPEN => open(shell, w == 1),
         LATER => unsafe {
             SetTimer(hwnd, w, l as u32, None);

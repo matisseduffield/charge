@@ -166,6 +166,36 @@ fn pictures() {
     let mut s = Screen::sized(level(72), charge::Reading::Missing, 2.0);
     s.open(false);
     save("only a mouse", &s);
+    let mut s = Screen::of(&[(Device::Mouse, "Viper V3 Pro", level(64))], 2.0);
+    s.settings(Section::Devices);
+    save("one device", &s);
+    let mut s = Screen::of(&[(Device::Mouse, "Viper V3 Pro", level(64)), (Device::Mouse, "MX Master 3S", level(31))], 2.0);
+    s.open(false);
+    save("two mice", &s);
+    s.app.open_settings(Section::Devices);
+    s.wait(1.0);
+    save("two mice devices", &s);
+    let mut s = Screen::of(&tests::HOUSE, 2.0);
+    s.settings(Section::Devices);
+    save("nine devices", &s);
+    let mut s = Screen::of(&tests::HOUSE[..6], 2.0);
+    for item in &mut s.app.reader.kept.lock().unwrap().devices {
+        for i in 0..=36u64 {
+            if item.id < 4 {
+                item.known.hear(level(80 - (i / 9) as u8), 1000 + i * 300, &Prefs::default());
+            }
+        }
+    }
+    s.app.reader.choose(|prefs| prefs.time_left = true).unwrap();
+    s.open(false);
+    save("six with the time left", &s);
+    let mut desk = tests::HOUSE;
+    desk[3] = (Device::Headset, "WH-1000XM5", level(90));
+    for many in [3, 4, 5, 9] {
+        let mut s = Screen::of(&desk[..many], 2.0);
+        s.open(false);
+        save(&format!("{many} devices"), &s);
+    }
     let mut s = new();
     s.open(true);
     s.point("Settings");

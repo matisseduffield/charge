@@ -3,7 +3,7 @@
 use super::*;
 use charge::{
     icons::Icon,
-    keep::News,
+    keep::{Item, Known, News, Told},
     prefs::{AMBERS, EVERY, Follow, LOWS, Prefs, REDS, Style},
     sounds::Sound,
 };
@@ -55,12 +55,18 @@ enum End<'a> {
 
 /// One line of a card. Gives back what was chosen, or nought for a press.
 fn line(ui: &egui::Ui, rect: Rect, icon: Icon, colour: Color32, words: &str, end: End<'_>, below: bool) -> Option<usize> {
+    line_of(ui, Id::unique(("line", words)), rect, icon, colour, words, end, below)
+}
+
+/// The same for one of several that may say the same.
+#[allow(clippy::too_many_arguments)]
+fn line_of(ui: &egui::Ui, id: Id, rect: Rect, icon: Icon, colour: Color32, words: &str, end: End<'_>, below: bool) -> Option<usize> {
     let painter = ui.painter();
     if below {
         painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
     }
     let answer = (!matches!(end, End::Choice(..))).then(|| {
-        let answer = ui.interact(rect, Id::unique(("line", words)), Sense::click());
+        let answer = ui.interact(rect, id, Sense::click());
         answer.widget_info(|| match end {
             End::Switch(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words),
             _ => egui::WidgetInfo::labeled(egui::Role::Button, true, words),
@@ -204,8 +210,13 @@ impl App {
 
     /// False if it couldn't be written down, which has been said by then.
     fn choose(&mut self, change: impl FnOnce(&mut Prefs)) -> bool {
+        self.choose_for(|_, prefs| change(prefs))
+    }
+
+    /// The same, if it's also about a certain device.
+    fn choose_for(&mut self, change: impl FnOnce(&mut Kept, &mut Prefs)) -> bool {
         let was = self.reader.prefs.lock().unwrap().sound;
-        let kept = self.reader.choose(change).map_err(|why| self.say(why, true)).is_ok();
+        let kept = self.reader.choose_for(change).map_err(|why| self.say(why, true)).is_ok();
         let prefs = self.reader.prefs.lock().unwrap();
         // Switched on, they let hear what they're like.
         reader::play(if was { Sound::Switch } else { Sound::Full }, &prefs);
@@ -234,43 +245,110 @@ impl App {
     // ------------------------------------------------------------ devices
 
     fn devices_page(&mut self, ui: &egui::Ui, room: Rect, prefs: &Prefs) {
-        const HIGH: f32 = 262.0;
-        let open = filled(ui.ctx());
-        let faces = {
-            let kept = self.reader.kept.lock().unwrap();
-            Device::ALL.map(|device| (device, kept.of(device).face(device), kept.of(device).more(device, reader::clock())))
-        };
-        let wide = (room.width() - 12.0) / 2.0;
-        for (at, (device, face, more)) in faces.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(room.left() + at as f32 * (wide + 12.0), room.top() + TOP), vec2(wide, HIGH));
+        let kept = self.reader.kept.lock().unwrap().clone();
+        let all = kept.listed();
+        let mut top = room.top() + TOP;
+        top += match all[..] {
+            [] => self.no_device(ui, room, top),
+            [one] => self.big_cards(ui, room, top, &[one], prefs),
+            [one, two] => self.big_cards(ui, room, top, &[one, two], prefs),
+            _ => self.device_list(ui, room, top, &all, prefs),
+        } + 12.0;
+        card(ui.painter(), Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), 2.0 * LINE)));
+        if line(ui, row(room, top, 0), Icon::Clock, TEAL, "Always show the time left", End::Switch(prefs.time_left), false).is_some() {
+            self.choose(|prefs| prefs.time_left ^= true);
+        }
+        if line(ui, row(room, top, 1), Icon::Battery, LEAF, "Something missing? Tell us", End::More, true).is_some() {
+            self.click();
+            platform::open_page(&charge::report::address(VERSION, &hidapi::HidApi::new().map(|api| charge::report::plugged(&api)).unwrap_or_default()));
+        }
+    }
+
+    fn no_device(&mut self, ui: &egui::Ui, room: Rect, top: f32) -> f32 {
+        const HIGH: f32 = 218.0;
+        let rect = Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), HIGH));
+        card(ui.painter(), rect);
+        empty::nothing(ui, rect.center_top(), 85.0);
+        self.look_again(ui, Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 34.0), vec2(280.0, 36.0)));
+        HIGH
+    }
+
+    /// One or two, each on a card with its ring. Gives back how high they are.
+    fn big_cards(&mut self, ui: &egui::Ui, room: Rect, top: f32, all: &[&Item], prefs: &Prefs) -> f32 {
+        // One alone can't be switched off, only back on.
+        let switches = all.len() > 1 || !Kept::is_on(all[0], prefs);
+        let high = if switches { 262.0 } else { 262.0 - LINE + 4.0 };
+        let wide = if all.len() == 1 { room.width() } else { (room.width() - 12.0) / 2.0 };
+        let same = all.len() == 2 && all[0].kind == all[1].kind;
+        for (at, item) in all.iter().enumerate() {
+            let shows = Kept::is_on(item, prefs);
+            let rect = Rect::from_min_size(pos2(room.left() + at as f32 * (wide + 12.0), top), vec2(wide, high));
             let painter = ui.painter();
-            let on = motion::turn(ui.ctx(), Id::unique(("shown", device.name())), prefs.shows(device), motion::SMOOTH);
+            let on = motion::turn(ui.ctx(), Id::unique(("shown", item.id)), shows, motion::SMOOTH);
             card(painter, rect);
             let inside = fade(ui, rect, 0.35 + 0.65 * on);
             let painter = inside.painter();
             let middle = rect.center().x;
-            dial(&inside, device, &face, pos2(middle, rect.top() + 59.0), open[at], (prefs.amber, prefs.red));
-            write_mid(painter, pos2(middle, rect.top() + 155.0), device.model(), bold(14.0), wide - 24.0, TEXT);
-            let below = more.unwrap_or(match face.number {
-                Number::Percent(_) if face.line == device.name() => "Learning how long it lasts".into(),
-                _ if face.line == device.name() => String::new(),
+            let face = item.face(item.kind.name());
+            dial(&inside, (item.id, item.kind), &face, pos2(middle, rect.top() + 59.0), filled(ui.ctx(), at, all.len()), (prefs.amber, prefs.red));
+            write_mid(painter, pos2(middle, rect.top() + 155.0), item.title(), bold(14.0), wide - 24.0, TEXT);
+            let plain = face.line == item.kind.name();
+            let below = item.known.more(item.kind, reader::clock()).unwrap_or(match face.number {
+                Number::Percent(_) if plain => "Learning how long it lasts".into(),
+                _ if plain => String::new(),
                 _ => face.line,
             });
             write_mid(painter, pos2(middle, rect.top() + 176.0), &below, medium(12.5), wide - 24.0, QUIET);
-            let (icon, words) = match device {
+            if !switches {
+                continue;
+            }
+            let (icon, words) = match item.kind {
+                _ if same => (if item.kind == Device::Mouse { Icon::Mouse } else { Icon::Headset }, "Show this one"),
                 Device::Mouse => (Icon::Mouse, "Show the mouse"),
                 Device::Headset => (Icon::Headset, "Show the headset"),
             };
             let last = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LINE), rect.max);
-            if line(ui, last, icon, BLUE, words, End::Switch(prefs.shows(device)), true).is_some() {
-                self.choose(|prefs| prefs.flip(device));
+            if line_of(ui, Id::unique(("show", item.id)), last, icon, BLUE, words, End::Switch(shows), true).is_some() {
+                self.choose_for(|kept, prefs| kept.flip(item.id, prefs));
             }
         }
-        let top = room.top() + TOP + HIGH + 12.0;
-        card(ui.painter(), row(room, top, 0));
-        if line(ui, row(room, top, 0), Icon::Clock, TEAL, "Always show the time left", End::Switch(prefs.time_left), false).is_some() {
-            self.choose(|prefs| prefs.time_left ^= true);
+        high
+    }
+
+    /// Three or more, a line each. Gives back how high it is.
+    fn device_list(&mut self, ui: &egui::Ui, room: Rect, top: f32, all: &[&Item], prefs: &Prefs) -> f32 {
+        let across = if all.len() > 7 { 2 } else { 1 };
+        let rows = all.len().div_ceil(across);
+        let wide = (room.width() - 12.0 * (across - 1) as f32) / across as f32;
+        for (at, item) in all.iter().take(7 * across).enumerate() {
+            let (column, place) = (at / rows, at % rows);
+            let column = Rect::from_min_size(pos2(room.left() + column as f32 * (wide + 12.0), top), vec2(wide, rows as f32 * LINE));
+            if place == 0 {
+                card(ui.painter(), column);
+            }
+            let rect = row(column, top, place);
+            let shows = Kept::is_on(item, prefs);
+            let (icon, colour) = if item.kind == Device::Mouse { (Icon::Mouse, BLUE) } else { (Icon::Headset, VIOLET) };
+            let pressed = line_of(ui, Id::unique(("show", item.id)), rect, icon, colour, item.title(), End::Switch(shows), place > 0).is_some();
+            let face = item.face("");
+            let how = match face.number {
+                Number::Percent(p) => format!("{p}%"),
+                Number::Word(word) => word.into(),
+                Number::None => face.line.clone(),
+            };
+            let there = motion::turn(ui.ctx(), Id::unique(("shown", item.id)), shows, motion::QUICK);
+            let galley = layout(ui.painter(), &how, medium(13.0), 90.0, QUIET.gamma_multiply(0.35 + 0.65 * there));
+            let right = rect.right_center() - vec2(62.0, 0.0);
+            let left = right.x - galley.size().x;
+            if face.bolt {
+                bolt(ui.painter(), pos2(left - 9.0, right.y), 0.72, GREEN.gamma_multiply(there));
+            }
+            ui.painter().galley(pos2(motion::near(ui.ctx(), left), motion::near(ui.ctx(), right.y - galley.size().y / 2.0)), galley, TEXT);
+            if pressed {
+                self.choose_for(|kept, prefs| kept.flip(item.id, prefs));
+            }
         }
+        rows as f32 * LINE
     }
 
     // ------------------------------------------------------------ the icon
@@ -304,7 +382,7 @@ impl App {
         }
         let mut top = room.top() + TOP + HIGH + 12.0;
         // With only one, or with both, there's nothing to choose.
-        let there = motion::turn(ctx, Id::unique("follow"), prefs.style != Style::Both && prefs.mouse && prefs.headset, motion::SMOOTH);
+        let there = motion::turn(ctx, Id::unique("follow"), prefs.style != Style::Both && self.reader.kept.lock().unwrap().has_both(prefs), motion::SMOOTH);
         if there > 0.0 {
             let rect = row(room, top, 0);
             let part = fade(ui, rect, there);
@@ -330,12 +408,15 @@ impl App {
     /// The icon in each style as it'd be now, and the picture on a message. With levels of its own as long as there are none.
     fn icons(&mut self, ctx: &egui::Context, prefs: &Prefs) -> Vec<TextureHandle> {
         let mut kept = self.reader.kept.lock().unwrap().clone();
-        for (device, usual) in [(Device::Mouse, 74), (Device::Headset, 38)] {
-            let known = kept.of_mut(device);
-            known.last = known.last.or(Some(usual));
+        for (kind, usual) in [(Device::Mouse, 74), (Device::Headset, 38)] {
+            if Kept::lowest(&Kept::of(&kept.shown(prefs), kind)).is_none() {
+                let mut known = Known::default();
+                known.last = Some(usual);
+                kept.devices.push(Item { id: u32::MAX, ..Item::new(kind, "", "", known) });
+            }
         }
         let size = (30.0 * ctx.pixels_per_point()).round() as usize;
-        let what = format!("{size} {prefs:?} {:?} {:?}", kept.mouse, kept.headset);
+        let what = format!("{size} {prefs:?} {:?}", kept.devices);
         let Some(settings) = &mut self.settings else { return Vec::new() };
         if let Some((_, icons)) = settings.icons.as_ref().filter(|(was, _)| *was == what) {
             return icons.clone();
@@ -373,7 +454,7 @@ impl App {
         let button_at = Rect::from_min_size(pos2(rect.right() - 20.0 - wide, rect.center().y - 17.0), vec2(wide, 34.0));
         if button(ui, button_at, Id::unique("try"), "Try it", None, Kind::Main, true) {
             motion::begin(ctx, Id::unique("hop"));
-            reader::tell(Device::Mouse, prefs.low_at, News::Low, prefs);
+            reader::tell(&Told { label: "Mouse".into(), percent: prefs.low_at, what: News::Low }, prefs);
         }
 
         let top = room.top() + TOP + HIGH + 12.0;
@@ -390,7 +471,7 @@ impl App {
             }
         }
         let under = top + LINE * at;
-        if line(ui, row(room, under, 1), Icon::Bolt, LEAF, "Mouse is full", End::Switch(prefs.full), true).is_some() {
+        if line(ui, row(room, under, 1), Icon::Bolt, LEAF, "Battery is full", End::Switch(prefs.full), true).is_some() {
             self.choose(|prefs| prefs.full ^= true);
         }
         let top = under + 2.0 * LINE + 12.0;
@@ -456,7 +537,10 @@ impl App {
                 self.settings.as_mut().expect("it's being drawn").sure = false;
             }
             if sure {
-                let kept = self.choose(|prefs| *prefs = Prefs::default());
+                let kept = self.choose_for(|kept, prefs| {
+                    *prefs = Prefs::default();
+                    kept.devices.iter_mut().for_each(|item| item.hidden = false);
+                });
                 self.updates.turn(false);
                 if kept {
                     self.say("Every setting is reset".into(), false);
@@ -491,7 +575,11 @@ impl App {
         picture(painter, middle, 92.0, &logo(ui.ctx()), 1.0);
         write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
         write_mid(painter, middle + vec2(0.0, 98.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
-        let hours = |device: Device| self.reader.kept.lock().unwrap().of(device).hours().map_or_else(|| "Learning".to_owned(), |hours| format!("{hours} h"));
+        let least = |kind: Device| {
+            let kept = self.reader.kept.lock().unwrap();
+            Kept::of(&kept.shown(prefs), kind).iter().filter_map(|item| item.known.hours()).min()
+        };
+        let hours = |kind: Device| least(kind).map_or_else(|| "Learning".to_owned(), |hours| format!("{hours} h"));
         let every = format!("{} min", prefs.every);
         let tiles = [(Icon::Mouse, BLUE, hours(Device::Mouse), "Mouse time left"), (Icon::Headset, VIOLET, hours(Device::Headset), "Headset time left"), (Icon::Clock, TEAL, every, "Between checks")];
         const WIDE: f32 = 132.0;
