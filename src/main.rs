@@ -8,7 +8,8 @@ use eframe::egui;
 use popup::platform;
 
 fn main() -> eframe::Result {
-    platform::call_it(NAME);
+    // One with made-up devices has files, a start with Windows and a `--quit` of its own, so it can't get in the way of the real one.
+    platform::call_it(if cfg!(feature = "pretend") { "ChargePretend" } else { NAME });
     if std::env::args().any(|arg| arg == "--quit") {
         platform::quit_other();
         return Ok(());

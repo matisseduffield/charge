@@ -73,7 +73,8 @@ Razer's mice is from [razer-battery-report](https://github.com/xzeldon/razer-bat
 
 Pictures of every page, without a window: `CHARGE_PICTURES=<folder> cargo test pictures -- --ignored`.
 
-Made-up devices for pictures: `cargo build --features pretend`, then set `CHARGE_PRETEND` to two of a level such as `72`, `64+` (charging),
+Made-up devices for pictures: `cargo build --features pretend`. It calls itself ChargePretend, so it runs beside the real one with files of its own
+(`CHARGEPRETEND_DIR` puts them somewhere else), and `--quit` only ends itself. Set `CHARGE_PRETEND` to two of a level such as `72`, `64+` (charging),
 `filling`, `away`, `busy` or `missing`, or to any number of `mouse/MX_Master_3S/72` and `headset/Arctis_7/38+`. A star at the end, as in `headset/Arctis_7/38*`, is for the one
 that Windows plays through.
 
