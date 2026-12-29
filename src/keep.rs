@@ -136,7 +136,8 @@ impl Known {
             },
             Some(Reading::Away) => away("Off", name()),
             Some(Reading::Busy) => away("In use", format!("By {}", if device == Device::Mouse { "G HUB" } else { "NGENUITY" })),
-            Some(Reading::Missing) => away("Unplugged", name()),
+            // It can only have been unplugged if it was ever there.
+            Some(Reading::Missing) => away(if self.last.is_some() { "Unplugged" } else { "Not found" }, name()),
             // Something shows at once, and is put right within a second.
             None => match self.last {
                 Some(last) => Face { ring: Some(last), number: Number::Percent(last), bolt: false, awake: true, line: name() },
@@ -189,6 +190,11 @@ impl Kept {
             Device::Mouse => &mut self.mouse,
             Device::Headset => &mut self.headset,
         }
+    }
+
+    /// Neither has ever been there, so there's nothing to say about either.
+    pub fn is_bare(&self) -> bool {
+        Device::ALL.into_iter().map(|device| self.of(device)).all(|known| known.last.is_none() && known.now == Some(Reading::Missing))
     }
 
     /// The level the icon shows.

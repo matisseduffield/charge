@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod empty;
 mod parts;
 mod settings;
 #[cfg(test)]
@@ -61,6 +62,8 @@ pub struct App {
     /// A few words at the bottom of the settings, whether they're bad news, and since when.
     toast: Option<(String, bool, Instant)>,
     updates: renew::Updates,
+    /// When someone last had it look for devices, while there are none.
+    looked: Option<Instant>,
 }
 
 impl App {
@@ -69,6 +72,13 @@ impl App {
         let window = Window::of(cc);
         let waker = cc.egui_ctx.clone();
         let reader = Reader::start(platform::data_folder().join("charge.json"), move || waker.request_repaint());
+        // Whoever has never had either would see two empty rings first, and then something else in their place.
+        if !quietly && Device::ALL.into_iter().all(|device| reader.kept.lock().unwrap().of(device).last.is_none()) {
+            let since = Instant::now();
+            while reader.is_looking() && since.elapsed() < Duration::from_millis(400) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         platform::set_anchor(reader.kept.lock().unwrap().anchor);
         let (tell, events) = mpsc::channel();
         let waker = cc.egui_ctx.clone();
@@ -95,7 +105,7 @@ impl App {
 
     fn with(ctx: egui::Context, window: Window, reader: Reader, events: mpsc::Receiver<Event>) -> Self {
         let updates = notice::asleep(NAME, VERSION, reader.file.parent().unwrap_or(&reader.file));
-        Self { ctx, window, updates, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None }
+        Self { ctx, window, updates, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None, looked: None }
     }
 
     fn take_events(&mut self, ctx: &egui::Context) {
@@ -105,7 +115,7 @@ impl App {
                     motion::settle(false);
                     self.page = if menu { Page::Menu } else { Page::Rings };
                     (self.waiting, self.unseen, self.problem) = (false, true, false);
-                    (self.opened, self.had_focus) = (Instant::now(), false);
+                    (self.opened, self.had_focus, self.looked) = (Instant::now(), false, None);
                     if menu {
                         self.along = platform::starts_with_windows();
                     }
@@ -139,6 +149,9 @@ impl App {
 
     /// With the strip that says there's a new version, if there is one.
     fn whole(&self) -> Vec2 {
+        if self.page == Page::Rings && self.is_bare() {
+            return vec2(WIDTH, empty::HIGH) + Vec2::splat(2.0 * ROOM);
+        }
         window_size(self.page) + vec2(0.0, if self.page == Page::Menu && notice::offer(&self.updates).is_some() { ROW } else { 0.0 })
     }
 
@@ -186,6 +199,12 @@ impl App {
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
             match self.page {
+                Page::Rings if self.is_bare() => {
+                    self.empty(ui, sheet);
+                    if notice::badge(ui, sheet, &self.updates) {
+                        self.page = Page::News;
+                    }
+                }
                 Page::Rings => {
                     self.rings(ui, sheet, if self.unseen { [0.0; 2] } else { filled(&ctx) });
                     if notice::badge(ui, sheet, &self.updates) {

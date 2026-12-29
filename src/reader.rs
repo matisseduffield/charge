@@ -107,6 +107,21 @@ impl Reader {
         let _ = self.wake.send(());
     }
 
+    /// The same, and `is_looking` until there's an answer.
+    pub fn look(&self) {
+        self.asked.store(0, Relaxed);
+        self.ask_again();
+    }
+
+    pub fn is_looking(&self) -> bool {
+        self.asked.load(Relaxed) == 0
+    }
+
+    #[cfg(test)]
+    pub fn answered(&self) {
+        self.asked.store(clock(), Relaxed);
+    }
+
     pub fn asked(&self) -> Option<u64> {
         Some(self.asked.load(Relaxed)).filter(|at| *at > 0)
     }

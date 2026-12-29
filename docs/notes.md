@@ -9,6 +9,8 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - Both are asked every 5 minutes and whenever the popup opens. In between it uses no processor time.
 - Point at a ring for roughly how many hours of use are left (after 2 hours of use and 3 points gone), or when it was last seen.
 - A sleeping mouse keeps its last level. A headset that's off is a ring of dots that says Off.
+- Without either of them, ever, the popup has an empty ring for each one it works with, and a button to look again. One that was never there says
+  Not found; one that was there before says Unplugged.
 - The Cloud Alpha doesn't tell its level while it charges, so then there's only a bolt.
 - The icon is put on the taskbar again 5, 15, 45 and 120 seconds after the start, and at every check, as a taskbar that starts later loses it.
 

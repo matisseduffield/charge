@@ -157,7 +157,7 @@ fn shows_what_the_design_shows() {
 
 #[test]
 fn every_state_has_words_that_fit() {
-    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "By G HUB"), (Reading::Missing, "Unplugged"), (Reading::Filling, "Charging")] {
+    for (reading, line) in [(Reading::Away, "Asleep"), (Reading::Busy, "By G HUB"), (Reading::Missing, "Not found"), (Reading::Filling, "Charging")] {
         let mut s = Screen::with(reading, Reading::Busy);
         s.open(false);
         assert!(s.words().contains(&line), "{reading:?}: {:?}", s.words());
@@ -170,6 +170,41 @@ fn every_state_has_words_that_fit() {
             assert!(!a.1.intersects(b.1), "{} runs into {}", a.0, b.0);
         }
     }
+}
+
+#[test]
+fn without_either_it_says_what_it_works_with_and_looks_again() {
+    let mut s = Screen::with(Reading::Missing, Reading::Missing);
+    s.open(false);
+    assert_eq!(s.words(), ["Logitech", "G Pro X Superlight", "HyperX", "Cloud Alpha Wireless", "Look again"]);
+    assert!(s.delay > Duration::from_secs(3600), "it wants another frame in {:?}", s.delay);
+    let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 8.0);
+    assert!(s.texts.iter().all(|(_, rect)| sheet.contains_rect(*rect)));
+    while s.asked.try_recv().is_ok() {}
+    s.press("Look again");
+    assert!(s.asked.try_recv().is_ok() && s.words().contains(&"Looking…"));
+    // However long that takes, it can't be asked for twice.
+    s.press("Looking…");
+    assert!(s.asked.try_recv().is_err());
+    s.app.reader.answered();
+    std::thread::sleep(Duration::from_millis(700));
+    s.wait(0.5);
+    assert!(s.words().contains(&"Nothing found"), "{:?}", s.words());
+    std::thread::sleep(Duration::from_millis(1800));
+    s.wait(0.5);
+    assert!(s.words().contains(&"Look again"), "{:?}", s.words());
+    assert!(s.delay > Duration::from_secs(3600), "it wants another frame in {:?}", s.delay);
+    s.point("Logitech");
+    assert!(s.words().contains(&"Not found"), "{:?}", s.words());
+    // Plugged in, it's there at once, and the page is the usual one from then on, also when it's unplugged again.
+    let hear = |s: &Screen, reading| s.app.reader.kept.lock().unwrap().mouse.hear(reading, reader::clock(), &Prefs::default());
+    hear(&s, level(72));
+    s.wait(1.0);
+    assert_eq!(s.words(), ["72%", "Mouse", "Not found", "Headset"]);
+    assert_eq!(s.size(), window_size(Page::Rings));
+    hear(&s, Reading::Missing);
+    s.wait(1.0);
+    assert_eq!(s.words(), ["Unplugged", "Mouse", "Not found", "Headset"]);
 }
 
 #[test]
