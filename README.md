@@ -8,6 +8,7 @@
 - **Press one** to see how its battery went over the week.
 - **One quiet message** when something drops to 15%.
 - **Yours to change:** a ring, two rings or a battery, when the colours turn, and when it tells you.
+- **Light.** 6 MB of RAM at rest and one file of 7 MB, written in Rust. Logitech G HUB and HyperX NGENUITY together take 118 MB, and 1.2 GB on the disk. [How it was measured](https://github.com/matisseduffield/kit/blob/main/docs/notes.md#how-light-they-are)
 
 ## Works with
 
