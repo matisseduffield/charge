@@ -5,6 +5,10 @@ use crate::{
     keep::Kept,
     prefs::{Prefs, Style},
 };
+use std::f32::consts::TAU;
+
+/// From the middle of a dot to the furthest place that's looked at within it, and a little more.
+const REACH: f32 = 0.6;
 
 /// Below how much it's amber, and red.
 pub const USUAL: (u8, u8) = (50, 20);
@@ -27,24 +31,51 @@ pub fn ring(size: usize, percent: Option<u8>, edge: f32, thick: f32, turns: (u8,
     let radius = middle - whole * edge - width / 2.0;
     let turn = percent.map(|p| f32::from(p.min(100)) / 100.0);
     let end = |turn: f32| {
-        let angle = turn * std::f32::consts::TAU;
+        let angle = turn * TAU;
         (middle + radius * angle.sin(), middle - radius * angle.cos())
     };
     let colour = tone(percent.unwrap_or(100), turns);
+    let turn = turn.filter(|t| *t > 0.0);
+    let ends = turn.map(|t| [end(0.0), end(t)]);
     let mut dots = Vec::with_capacity(size * size * 4);
     for y in 0..size {
         for x in 0..size {
             let (mut full, mut track) = (0u32, 0u32);
-            for i in 0..FINE * FINE {
+            // Most dots are all the same, and one look at their middle is enough.
+            let (mx, my) = (x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
+            let far = mx.hypot(my);
+            if (far - radius).abs() > width / 2.0 + REACH {
+                dots.extend([0; 4]);
+                continue;
+            }
+            let plain = (far - radius).abs() < width / 2.0 - REACH;
+            let is_full = match (turn, ends) {
+                (Some(t), Some(ends)) => {
+                    let here = mx.atan2(-my).rem_euclid(TAU) / TAU;
+                    // How much of a turn it takes up, and a little more.
+                    let wide = REACH / far.max(REACH) * 0.3;
+                    let apart = here > wide && here < 1.0 - wide && (here - t).abs() > wide && ends.iter().all(|(ex, ey)| (mx + middle - ex).hypot(my + middle - ey) > width / 2.0 + REACH);
+                    apart.then_some(here <= t)
+                }
+                _ => Some(false),
+            };
+            let looks = if plain && let Some(is_full) = is_full {
+                *(if is_full { &mut full } else { &mut track }) = (FINE * FINE) as u32;
+                0
+            } else {
+                FINE * FINE
+            };
+            for i in 0..looks {
                 let px = x as f32 + ((i % FINE) as f32 + 0.5) / FINE as f32;
                 let py = y as f32 + ((i / FINE) as f32 + 0.5) / FINE as f32;
                 let (dx, dy) = (px - middle, py - middle);
                 let on_ring = ((dx * dx + dy * dy).sqrt() - radius).abs() <= width / 2.0;
                 let near = |(ex, ey): (f32, f32)| (px - ex).hypot(py - ey) <= width / 2.0;
-                let filled = turn.filter(|t| *t > 0.0).is_some_and(|t| {
-                    let here = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
-                    (on_ring && here <= t) || near(end(0.0)) || near(end(t))
-                });
+                let filled = match (is_full, turn, ends) {
+                    (Some(is_full), ..) => on_ring && is_full,
+                    (None, Some(t), Some([first, last])) => (on_ring && dx.atan2(-dy).rem_euclid(TAU) / TAU <= t) || near(first) || near(last),
+                    _ => false,
+                };
                 full += u32::from(filled);
                 track += u32::from(on_ring && !filled);
             }
@@ -74,14 +105,26 @@ fn battery(size: usize, percent: Option<u8>, turns: (u8, u8)) -> Vec<u8> {
     let mut dots = Vec::with_capacity(size * size * 4);
     for at in 0..size * size {
         let (mut full, mut edge) = (0u32, 0u32);
-        for i in 0..FINE * FINE {
-            let x = ((at % size) as f32 + ((i % FINE) as f32 + 0.5) / FINE as f32) / size as f32;
-            let y = ((at / size) as f32 + ((i / FINE) as f32 + 0.5) / FINE as f32) / size as f32;
+        // Most dots are all the same, and one look at their middle is enough.
+        let look = |x: f32, y: f32| {
             let case = outside(x, y, [0.02, 0.23, 0.88, 0.77], 0.15);
             let knob = outside(x, y, [0.91, 0.40, 0.98, 0.60], 0.035);
-            edge += u32::from((-0.085..=0.0).contains(&case) || knob <= 0.0);
             // Never so little that its ends don't fit.
-            full += u32::from(part > 0.0 && outside(x, y, [0.155, 0.365, 0.155 + 0.59 * part.max(0.12), 0.635], 0.05) <= 0.0);
+            let inside = if part > 0.0 { outside(x, y, [0.155, 0.365, 0.155 + 0.59 * part.max(0.12), 0.635], 0.05) } else { 1.0 };
+            (case, knob, inside)
+        };
+        let (case, knob, inside) = look(((at % size) as f32 + 0.5) / size as f32, ((at / size) as f32 + 0.5) / size as f32);
+        let same = [case, case + 0.085, knob, inside].iter().all(|far| far.abs() > REACH / size as f32);
+        if same {
+            edge = u32::from((-0.085..=0.0).contains(&case) || knob <= 0.0) * (FINE * FINE) as u32;
+            full = u32::from(inside <= 0.0) * (FINE * FINE) as u32;
+        }
+        for i in 0..if same { 0 } else { FINE * FINE } {
+            let x = ((at % size) as f32 + ((i % FINE) as f32 + 0.5) / FINE as f32) / size as f32;
+            let y = ((at / size) as f32 + ((i / FINE) as f32 + 0.5) / FINE as f32) / size as f32;
+            let (case, knob, inside) = look(x, y);
+            edge += u32::from((-0.085..=0.0).contains(&case) || knob <= 0.0);
+            full += u32::from(inside <= 0.0);
         }
         let all = (FINE * FINE) as f32;
         let (full, edge) = (full as f32 / all, edge as f32 / all * 0.62);

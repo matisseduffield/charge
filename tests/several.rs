@@ -256,3 +256,25 @@ fn with_only_mice_two_of_them_are_large() {
     kept.hear(mice(1), 1300, &Prefs::default());
     assert_eq!(large(&kept), ["Mouse 0"]);
 }
+
+#[test]
+fn a_bluetooth_address_is_one_device_whatever_it_is_called() {
+    let usual = Prefs::default();
+    let mouse = |name: &str, reading| one("bt/AABBCCDDEEFF", Device::Mouse, name, Link::Bluetooth, reading);
+    let mut kept = Kept::default();
+    // The mouse itself has another name for it than Windows, which speaks for it while it doesn't answer. Or someone gave it a new one.
+    assert_eq!(kept.hear(vec![mouse("M720 Triathlon Multi-Device", level(14))], 1000, &usual).len(), 1);
+    assert_eq!(kept.hear(vec![mouse("M720 Triathlon", level(14))], 1300, &usual), [], "the message was there already");
+    assert_eq!((kept.devices.len(), kept.devices[0].name.as_str()), (1, "M720 Triathlon"));
+}
+
+#[test]
+fn one_that_says_no_name_is_the_one_that_was_there_last() {
+    let usual = Prefs::default();
+    let mut kept = Kept::default();
+    kept.hear(vec![superlight(level(40))], 1000, &usual);
+    // A new mouse behind the same kind of receiver. After a restart it's asleep.
+    kept.hear(vec![one("046D:C54D/1", Device::Mouse, "G Pro X Superlight 2", Link::Radio, level(90))], 90_000, &usual);
+    kept.hear(vec![superlight(Reading::Away)], 90_300, &usual);
+    assert_eq!(kept.words(&usual), "Mouse 90%");
+}

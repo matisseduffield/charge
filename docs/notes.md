@@ -6,7 +6,8 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - **Click** the icon for the popup. **Right-click** for Settings, Start with Windows and Quit.
 - The tiny ring is the lowest of those that are on. Green from 50, amber from 20, red below.
 - One silent message at 15%, once for each discharge.
-- They're asked every 5 minutes and whenever the popup opens. In between it uses no processor time.
+- They're asked every 5 minutes, whenever the popup opens, and two seconds after something was plugged in or out or the PC woke up. In between it uses no
+  processor time.
 - Point at a ring for roughly how many hours of use are left (after 2 hours of use and 3 points gone), or when it was last seen.
 - A sleeping mouse keeps its last level. A headset that's off is a ring of dots that says Off.
 - With three or more, two have a large ring: the mouse in use and the headphones that Windows plays through. The rest stand on lines below, nine in all.
@@ -36,6 +37,8 @@ out, and tested with made-up answers.
 
 - `src/find.rs` looks for everything that's plugged in or connected, and `src/family.rs` is what the lists have in common: for each maker's number and
   product number, which path to ask on and how. Each maker has a file.
+- `src/listed.rs` keeps the list of what's plugged in from one check to the next, as looking at each device anew is most of the work. They're looked at again when Windows
+  has other paths than before, when something went wrong, when someone presses Look again, and at least once an hour.
 - `src/bluetooth.rs` and `src/windows.rs` look up what Windows itself was told by Bluetooth devices. `src/standard.rs` reads the battery field of the
   USB standard.
 - A model is only asked if its number is on a list, and only what's written down about it. `tests/questions.txt` has the first thing that's sent to each

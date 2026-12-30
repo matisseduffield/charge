@@ -32,7 +32,7 @@ pub struct Settings {
     /// Whether putting everything back has been asked about.
     sure: bool,
     /// Pictures of the icon, and what they were made for.
-    icons: Option<(String, Vec<TextureHandle>)>,
+    icons: Option<((usize, Prefs, Vec<Item>), Vec<TextureHandle>)>,
 }
 
 fn turned() -> Id {
@@ -55,12 +55,12 @@ enum End<'a> {
 
 /// One line of a card. Gives back what was chosen, or nought for a press.
 fn line(ui: &egui::Ui, rect: Rect, icon: Icon, colour: Color32, words: &str, end: End<'_>, below: bool) -> Option<usize> {
-    line_of(ui, Id::unique(("line", words)), rect, icon, colour, words, end, below)
+    line_of(ui, Id::unique(("line", words)), rect, icon, colour, words, rect.width() * 0.55, end, below)
 }
 
-/// The same for one of several that may say the same.
+/// The same for one of several that may say the same, with this much room for the words.
 #[allow(clippy::too_many_arguments)]
-fn line_of(ui: &egui::Ui, id: Id, rect: Rect, icon: Icon, colour: Color32, words: &str, end: End<'_>, below: bool) -> Option<usize> {
+fn line_of(ui: &egui::Ui, id: Id, rect: Rect, icon: Icon, colour: Color32, words: &str, wide: f32, end: End<'_>, below: bool) -> Option<usize> {
     let painter = ui.painter();
     if below {
         painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
@@ -76,7 +76,7 @@ fn line_of(ui: &egui::Ui, id: Id, rect: Rect, icon: Icon, colour: Color32, words
         answer
     });
     badge(painter, rect.left_center() + vec2(25.0, 0.0), icon, colour, 26.0);
-    write(painter, rect.left_center() + vec2(50.0, 0.0), words, medium(14.0), rect.width() * 0.55, TEXT);
+    write(painter, rect.left_center() + vec2(50.0, 0.0), words, medium(14.0), wide, TEXT);
     let right = rect.right_center() - vec2(13.0, 0.0);
     match (end, &answer) {
         (End::Switch(on), Some(answer)) => toggle(ui, right - vec2(17.0, 0.0), answer.id, on),
@@ -133,7 +133,7 @@ impl App {
         // On a low screen the bar leaves less than that.
         let all = Rect::from_min_size(Pos2::ZERO, vec2(SETTINGS.x, SETTINGS.y.min(ctx.content_rect().height())));
         ui.painter().rect_filled(all, 0.0, look::PANEL);
-        if ui.interact(all, Id::unique("window"), Sense::drag()).drag_started_by(egui::PointerButton::Primary) {
+        if ui.interact(all, Id::unique("window"), Sense::DRAG).drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         self.sidebar(ui, all.with_max_x(SIDE));
@@ -179,7 +179,7 @@ impl App {
             (Section::Icon, 97.0, Icon::Ring, VIOLET, "Taskbar icon"),
             (Section::Messages, 133.0, Icon::Bell, ORANGE, "Messages"),
             (Section::General, 169.0, Icon::Sliders, GREY, "General"),
-            (Section::About, side.bottom() - 80.0, Icon::Info, GREY, "About"),
+            (Section::About, side.bottom() - 44.0, Icon::Info, GREY, "About"),
         ];
         for (section, top, icon, colour, words) in rows {
             let rect = place(top);
@@ -202,18 +202,6 @@ impl App {
                 motion::begin(&ctx, filling());
                 self.click();
             }
-        }
-        let rect = place(side.bottom() - 44.0);
-        let answer = press(ui, rect, Id::unique("quit"), "Quit Charge");
-        let lit = near(&ctx, &answer);
-        glow(painter, rect, 9.0, 12, lit);
-        focused(painter, rect, 9.0, &answer);
-        let ink = QUIET.lerp_to_gamma(TEXT, lit);
-        draw(painter, rect.left_center() + vec2(20.0, 0.0), Icon::Power, 15.0, 1.5, ink);
-        write(painter, rect.left_center() + vec2(41.0, 0.0), "Quit", medium(14.0), 90.0, ink);
-        if answer.clicked() {
-            self.window.hide();
-            platform::leave();
         }
     }
 
@@ -318,7 +306,7 @@ impl App {
                 Device::Controller => (Icon::Controller, "Show the controller"),
             };
             let last = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LINE), rect.max);
-            if line_of(ui, Id::unique(("show", item.id)), last, icon, BLUE, words, End::Switch(shows), true).is_some() {
+            if line_of(ui, Id::unique(("show", item.id)), last, icon, BLUE, words, rect.width() * 0.55, End::Switch(shows), true).is_some() {
                 self.choose_for(|kept, prefs| kept.flip(item.id, prefs));
             }
         }
@@ -339,7 +327,6 @@ impl App {
             let rect = row(column, top, place);
             let shows = Kept::is_on(item, prefs);
             let (icon, colour) = drawing(item.kind);
-            let pressed = line_of(ui, Id::unique(("show", item.id)), rect, icon, colour, item.title(), End::Switch(shows), place > 0).is_some();
             let face = item.face("");
             let how = match face.number {
                 Number::Percent(p) => format!("{p}%"),
@@ -350,6 +337,9 @@ impl App {
             let galley = layout(ui.painter(), &how, medium(13.0), 90.0, QUIET.gamma_multiply(0.35 + 0.65 * there));
             let right = rect.right_center() - vec2(62.0, 0.0);
             let left = right.x - galley.size().x;
+            // In two columns a long name would run into that.
+            let wide = (left - if face.bolt { 27.0 } else { 9.0 } - rect.left() - 50.0).min(rect.width() * 0.55);
+            let pressed = line_of(ui, Id::unique(("show", item.id)), rect, icon, colour, item.title(), wide, End::Switch(shows), place > 0).is_some();
             if face.bolt {
                 bolt(ui.painter(), pos2(left - 9.0, right.y), 0.72, GREEN.gamma_multiply(there));
             }
@@ -426,7 +416,7 @@ impl App {
             }
         }
         let size = (30.0 * ctx.pixels_per_point()).round() as usize;
-        let what = format!("{size} {prefs:?} {:?}", kept.devices);
+        let what = (size, prefs.clone(), kept.devices.clone());
         let Some(settings) = &mut self.settings else { return Vec::new() };
         if let Some((_, icons)) = settings.icons.as_ref().filter(|(was, _)| *was == what) {
             return icons.clone();
@@ -477,7 +467,10 @@ impl App {
         if at > 0.0 {
             let part = fade(ui, ui.clip_rect(), at * at);
             if let Some(at) = line(&part, row(room, top, 1), Icon::Bell, RED, "Tell me at", End::Choice(&percents(&LOWS), place_of(&LOWS, &prefs.low_at)), true).filter(|_| prefs.low) {
-                self.choose(|prefs| prefs.low_at = LOWS[at]);
+                self.choose_for(|kept, prefs| {
+                    prefs.low_at = LOWS[at];
+                    kept.put_off(prefs);
+                });
             }
         }
         let under = top + LINE * at;
@@ -589,7 +582,7 @@ impl App {
             let kept = self.reader.kept.lock().unwrap();
             Kept::of(&kept.shown(prefs), kind).iter().filter_map(|item| item.hours()).min()
         };
-        let hours = |kind: Device| least(kind).map_or_else(|| "Learning".to_owned(), |hours| format!("{hours} h"));
+        let hours = |kind: Device| least(kind).map_or_else(|| "Learning".to_owned(), |hours| if hours == 0 { "Under 1 h".into() } else { format!("{hours} h") });
         let every = format!("{} min", prefs.every);
         let tiles = [(Icon::Mouse, BLUE, hours(Device::Mouse), "Mouse time left"), (Icon::Headset, VIOLET, hours(Device::Headset), "Headset time left"), (Icon::Clock, TEAL, every, "Between checks")];
         const WIDE: f32 = 132.0;

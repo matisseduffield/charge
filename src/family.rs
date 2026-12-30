@@ -52,7 +52,7 @@ pub struct Family {
     pub products: &'static [(u16, Link, &'static str)],
 }
 
-/// How long one of those is left alone, and how long if it wasn't on.
+/// How long one of those is left alone, and how long if it wasn't on or another program had it.
 pub const SELDOM: Duration = Duration::from_secs(5 * 60 - 10);
 pub const SOONER: Duration = Duration::from_secs(50);
 
@@ -85,7 +85,7 @@ impl Family {
                 continue;
             }
             let reading = match memory.seldom.get(&via) {
-                Some((since, reading)) if self.seldom && since.elapsed() < if *reading == Reading::Away { SOONER } else { SELDOM } => *reading,
+                Some((since, reading)) if self.seldom && since.elapsed() < if matches!(reading, Reading::Away | Reading::Busy) { SOONER } else { SELDOM } => *reading,
                 _ => {
                     let reading = self.ask_all(api, &via, mine, *product, seen);
                     if self.seldom {

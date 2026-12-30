@@ -37,7 +37,7 @@ impl Found {
 /// What's remembered from one time of asking to the next, as long as Charge runs.
 #[derive(Default)]
 pub struct Memory {
-    /// What's behind a path: its kind and name, or nothing if it's a keyboard or so.
+    /// What's behind a receiver or on a cable, by Windows' path to that: its kind and name, or nothing if it's a keyboard or so.
     pub names: HashMap<String, Option<(Device, String)>>,
     /// When those that mustn't be asked often were asked, and what they said.
     pub seldom: HashMap<String, (Instant, Reading)>,

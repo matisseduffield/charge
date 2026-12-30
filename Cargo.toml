@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "charge"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.95"
 description = "How full the mouse and the headset are"
@@ -17,7 +17,7 @@ pretend = []
 [dependencies]
 popup = { path = "popup" }
 renew = { path = "renew" }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit"] }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,7 +25,7 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
-  "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging",
 ] }
 # Only for which output Windows plays on. The window library brings it along anyway.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
@@ -37,7 +37,24 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [build-dependencies]
 winresource = "0.1"
 
+# Small, but for what draws every picture.
 [profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.egui]
+opt-level = 3
+[profile.release.package.epaint]
+opt-level = 3
+[profile.release.package.emath]
+opt-level = 3
+[profile.release.package.ecolor]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
 opt-level = 3
 
 [profile.release]

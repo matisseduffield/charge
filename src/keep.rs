@@ -421,6 +421,13 @@ impl Kept {
         }
     }
 
+    /// Another level was chosen for the message. Where it isn't down to that yet, it's still to come.
+    pub fn put_off(&mut self, prefs: &Prefs) {
+        for item in self.devices.iter_mut().filter(|item| item.known.last.is_some_and(|last| last > prefs.low_at)) {
+            item.known.warned = false;
+        }
+    }
+
     /// Whether this path is left alone, because what's on it is switched off.
     pub fn skips(&self, via: &str) -> bool {
         self.devices.iter().any(|item| item.hidden && item.via == via)
@@ -480,8 +487,8 @@ impl Kept {
     fn places<'a>(&self, new: impl Iterator<Item = (Device, &'a str, &'a str)>) -> Vec<Option<usize>> {
         let ways: [fn(&Item, &str, &str) -> bool; 4] = [
             |item, name, via| item.via == via && item.name == name,
-            // It may not have said its name this time, or never before.
-            |item, name, via| item.via == via && (item.name.is_empty() || name.is_empty() || family::says_little(via, name) || family::says_little(via, &item.name)),
+            // It may not have said its name this time, or never before. A Bluetooth address is only one device's, whatever it's called.
+            |item, name, via| item.via == via && (via.starts_with("bt/") || item.name.is_empty() || name.is_empty() || family::says_little(via, name) || family::says_little(via, &item.name)),
             // By cable now, or on another receiver.
             |item, name, _| !name.is_empty() && item.name == name,
             // From before there were names.
@@ -492,7 +499,9 @@ impl Kept {
         for fits in ways {
             for (at, (kind, name, via)) in new.iter().enumerate() {
                 if places[at].is_none() {
-                    places[at] = (0..self.devices.len()).find(|place| self.devices[*place].kind == *kind && !places.contains(&Some(*place)) && fits(&self.devices[*place], name, via));
+                    let mut fitting = (0..self.devices.len()).filter(|place| self.devices[*place].kind == *kind && !places.contains(&Some(*place)) && fits(&self.devices[*place], name, via));
+                    // Several may have been on the same path, one after the other. It's the one that was there last, if there's nothing else to go by.
+                    places[at] = fitting.clone().find(|place| !self.devices[*place].gone).or_else(|| fitting.next());
                 }
             }
         }
@@ -652,7 +661,17 @@ impl Kept {
             let old = self.devices[place].clone();
             let known = match new.known.at {
                 0 => Known { now: new.known.now, ..old.known },
-                at => Known { last: new.known.last, step: new.known.step, at, now: new.known.now, week: old.known.week.then(&new.known.week), ..old.known },
+                at => Known {
+                    last: new.known.last,
+                    step: new.known.step,
+                    warned: old.known.warned || new.known.warned,
+                    last_call: old.known.last_call || new.known.last_call,
+                    told_full: old.known.told_full || new.known.told_full,
+                    at,
+                    now: new.known.now,
+                    week: old.known.week.then(&new.known.week),
+                    ..old.known
+                },
             };
             self.devices[place] = Item { id: old.id, hidden: old.hidden || new.hidden, main: old.main, known, ..new.clone() };
         }

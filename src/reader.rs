@@ -5,6 +5,7 @@ use charge::{
     Device, Step,
     find::{Found, Memory},
     keep::{Kept, News, Told},
+    listed::Listed,
     prefs::Prefs,
     ring,
     sounds::Sound,
@@ -17,7 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct Reader {
@@ -28,7 +29,7 @@ pub struct Reader {
     asked: Arc<AtomicU64>,
     /// The settings are there but couldn't be opened yet. What counts meanwhile is never written over them.
     unread: Arc<AtomicBool>,
-    wake: mpsc::Sender<()>,
+    wake: mpsc::Sender<Wake>,
 }
 
 impl Reader {
@@ -44,6 +45,8 @@ impl Reader {
         let (wake, woken) = mpsc::channel();
         let reader = Self { kept: kept.clone(), prefs: prefs.clone(), file: file.clone(), asked: Arc::default(), unread: unread.clone(), wake };
         let asked = reader.asked.clone();
+        let stirred = reader.wake.clone();
+        charge::windows::when_stirred(move || _ = stirred.send(Wake::Stirred));
         // Where the mouse is that was moved last.
         let mouse = Arc::new(Mutex::new(None));
         watch_mouse(&kept, &prefs, &mouse, &changed);
@@ -51,6 +54,7 @@ impl Reader {
             show_icon(&kept.lock().unwrap(), &prefs.lock().unwrap());
             let mut written = kept.lock().unwrap().clone();
             let mut memory = Memory::default();
+            let mut listed = Listed::default();
             loop {
                 if levels_unread && let Ok(found) = Kept::read(&file) {
                     levels_unread = false;
@@ -69,7 +73,7 @@ impl Reader {
                 if in_use(&kept, &chosen, &outputs, &mouse) && platform::is_open() {
                     changed();
                 }
-                let found = read(&chosen, &hidden, &mut memory);
+                let found = read(&chosen, &hidden, &mut memory, &mut listed, asked.load(Relaxed) == 0);
                 let first = asked.swap(clock(), Relaxed) == 0;
                 let (before, now, news) = {
                     let mut kept = kept.lock().unwrap();
@@ -100,8 +104,10 @@ impl Reader {
                 // Whatever couldn't be read is tried again soon.
                 let minutes = if levels_unread || unread.load(Relaxed) { 1 } else { prefs.lock().unwrap().every };
                 let every = Duration::from_secs(60 * minutes);
-                if woken.recv_timeout(every) == Err(mpsc::RecvTimeoutError::Disconnected) {
-                    return;
+                match woken.recv_timeout(every) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok(Wake::Stirred) => settled(&woken, QUIET, LONGEST),
+                    _ => {}
                 }
                 // Asked for several times meanwhile: once is enough.
                 while woken.try_recv().is_ok() {}
@@ -113,7 +119,7 @@ impl Reader {
     }
 
     pub fn ask_again(&self) {
-        let _ = self.wake.send(());
+        let _ = self.wake.send(Wake::Asked);
     }
 
     /// The same, and `is_looking` until there's an answer.
@@ -169,12 +175,31 @@ impl Reader {
 
     /// Without devices, for tests.
     #[cfg(test)]
-    pub fn still(file: PathBuf, kept: Kept) -> (Self, mpsc::Receiver<()>) {
+    pub fn still(file: PathBuf, kept: Kept) -> (Self, mpsc::Receiver<Wake>) {
         let (wake, woken) = mpsc::channel();
         let chosen = Prefs::read(&choices(&file));
         let unread = Arc::new(AtomicBool::new(chosen.is_err()));
         (Self { kept: Arc::new(Mutex::new(kept)), prefs: Arc::new(Mutex::new(chosen.unwrap_or_default())), file, asked: Arc::new(AtomicU64::new(clock())), unread, wake }, woken)
     }
+}
+
+/// Why it should ask before it's time.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wake {
+    /// Someone wants to know.
+    Asked,
+    /// Something was plugged in or out, or the PC woke up.
+    Stirred,
+}
+
+/// One device can be several to Windows, and none of them answers right away. So it's only asked once nothing has come or gone for this long,
+/// or after the second at the latest, if there's no end to it.
+const QUIET: Duration = Duration::from_secs(2);
+const LONGEST: Duration = Duration::from_secs(30);
+
+fn settled(woken: &mpsc::Receiver<Wake>, quiet: Duration, longest: Duration) {
+    let since = Instant::now();
+    while woken.recv_timeout(quiet) == Ok(Wake::Stirred) && since.elapsed() < longest {}
 }
 
 /// True if another one is in use than before.
@@ -287,16 +312,19 @@ fn show_icon(kept: &Kept, prefs: &Prefs) {
     platform::set_icon(Picture { size, dots: ring::tray(size, kept, prefs) }, kept.words(prefs));
 }
 
-/// Nothing from what isn't shown: it isn't even asked.
+/// Nothing from what isn't shown: it isn't even asked. `anew` is for whoever has pressed a button to have it look.
 #[cfg(not(feature = "pretend"))]
-fn read(prefs: &Prefs, kept: &Kept, memory: &mut Memory) -> Vec<Found> {
-    let Ok(api) = hidapi::HidApi::new() else { return Vec::new() };
+fn read(prefs: &Prefs, kept: &Kept, memory: &mut Memory, listed: &mut Listed, anew: bool) -> Vec<Found> {
+    let Some(api) = listed.get(anew) else { return Vec::new() };
     let mut seen = charge::seen::Seen::default();
-    let found = charge::find::scan(&api, memory, &mut seen, &|kind| prefs.shows(kind), &|via| kept.skips(via));
+    let found = charge::find::scan(api, memory, &mut seen, &|kind| prefs.shows(kind), &|via| kept.skips(via));
     if found.is_empty() && kept.devices.is_empty() {
         seen.failed("nothing here that Charge knows how to ask".into());
     }
-    seen.write(&api, platform::documents().map(|folder| folder.join(charge::NAME).join("seen.txt")));
+    seen.write(api, platform::documents().map(|folder| folder.join(charge::NAME).join("seen.txt")));
+    if !seen.is_fine() {
+        listed.doubt();
+    }
     found
 }
 
@@ -304,7 +332,7 @@ fn read(prefs: &Prefs, kept: &Kept, memory: &mut Memory) -> Vec<Found> {
 /// number of them. After that comes a level, with a plus while it charges, or away, busy, filling or missing. A star at the very end is for
 /// the headphones that Windows plays through.
 #[cfg(feature = "pretend")]
-fn read(prefs: &Prefs, _: &Kept, _: &mut Memory) -> Vec<Found> {
+fn read(prefs: &Prefs, _: &Kept, _: &mut Memory, _: &mut Listed, _: bool) -> Vec<Found> {
     use charge::{Device, Reading, find::Link};
     let text = std::env::var("CHARGE_PRETEND").unwrap_or_else(|_| "72 38".into());
     let mut found = Vec::new();
@@ -356,6 +384,38 @@ mod tests {
         let wanted = Prefs { low_at: 30, sound: true, ..Default::default() };
         assert_eq!((Prefs::load(&settings), reader.prefs.lock().unwrap().clone()), (wanted.clone(), wanted));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn it_waits_until_nothing_more_is_plugged_in() {
+        let (tell, woken) = mpsc::channel();
+        let quiet = Duration::from_millis(300);
+        // Six parts of one device, one after the other.
+        let parts = tell.clone();
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(50));
+                parts.send(Wake::Stirred).unwrap();
+            }
+        });
+        let since = Instant::now();
+        settled(&woken, quiet, Duration::from_secs(10));
+        assert!(since.elapsed() >= quiet * 2 && woken.try_recv().is_err(), "all of them are one time of asking");
+        // Whoever opens the popup meanwhile doesn't wait.
+        tell.send(Wake::Asked).unwrap();
+        let since = Instant::now();
+        settled(&woken, Duration::from_secs(10), Duration::from_secs(10));
+        assert!(since.elapsed() < Duration::from_secs(5));
+        // One that comes and goes without end.
+        (0..9).for_each(|_| tell.send(Wake::Stirred).unwrap());
+        settled(&woken, quiet, Duration::ZERO);
+        assert_eq!(woken.try_iter().count(), 8);
+    }
+
+    #[test]
+    #[ignore = "Wine never says what is plugged in"]
+    fn windows_says_what_is_plugged_in() {
+        assert_eq!(charge::windows::when_stirred(|| {}), [true; 2]);
     }
 
     #[test]

@@ -429,6 +429,25 @@ fn what_is_behind_a_logitech_receiver() {
 }
 
 #[test]
+fn an_old_logitech_mouse_that_charges() {
+    // The upper half of the last byte: in use, charging, full, and something's wrong.
+    let ask = |state| logitech::old_battery(&mut Made::new(|q: &[u8]| vec![vec![0x10, q[1], 0x81, 0x0D, 67, 0, state]]), 2);
+    assert_eq!([0x30, 0x50, 0x90, 0xD0].map(ask), [Ok(full(67)), Ok(charging(67)), Ok(charging(67)), Ok(full(67))]);
+}
+
+#[test]
+fn a_receiver_that_leaves_one_question_out_still_has_the_others() {
+    let mut line = Made::new(|q: &[u8]| match q[4] {
+        // Nothing comes back about the second place in time. The third is a mouse, and the others are free.
+        0x21 => vec![],
+        0x22 => vec![report(20, &[(0, 0x11), (1, 0xFF), (2, 0x83), (3, 0xB5), (4, q[4]), (11, 2)])],
+        0x42 => vec![starts(b"\x11\xFF\x83\xB5\x42\x04M705", 20)],
+        _ => vec![vec![0x10, 0xFF, 0x8F, 0x83, 0xB5, 0x03, 0]],
+    });
+    assert_eq!(logitech::taken(&mut line, false).unwrap(), Some(vec![(2, Some(String::new())), (3, Some("M705".into()))]));
+}
+
+#[test]
 fn logitech_names() {
     let name = |kind: u8, called: &'static str| {
         let mut line = Made::new(move |q: &[u8]| {

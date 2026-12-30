@@ -188,7 +188,9 @@ pub fn read(api: &HidApi, nodes: &[Node], skip: &dyn Fn(&str) -> bool) -> Vec<Fo
             found.push(one);
         }
     }
-    found.extend(xbox(crate::windows::slots(), &told(nodes)).into_iter().filter(|new| !skip(&new.via)));
+    found.extend(xbox(crate::windows::slots(), &told(nodes)));
+    // Only now, or the second of two that are the same would have the number of the first.
+    found.retain(|one| !skip(&one.via));
     found
 }
 
@@ -209,10 +211,8 @@ fn one(api: &HidApi, nodes: &[Node], info: &DeviceInfo, name: &str, found: &[Fou
     // By Bluetooth its serial number is its address.
     let address = info.serial_number().map(|serial| serial.replace([':', '-'], "").to_ascii_uppercase()).filter(|serial| by_bluetooth && serial.len() == 12);
     let via = numbered(&address.as_ref().map_or_else(|| format!("{maker:04X}:{product:04X}"), |address| format!("bt/{address}")), found);
-    if skip(&via) {
-        return None;
-    }
-    let gone = address.is_some_and(|address| nodes.iter().any(|node| node.connected == Some(false) && bluetooth::address(&node.id).as_ref() == Some(&address)));
+    // It isn't listened to if it's left out anyway.
+    let gone = skip(&via) || address.is_some_and(|address| nodes.iter().any(|node| node.connected == Some(false) && bluetooth::address(&node.id).as_ref() == Some(&address)));
     let reading = if gone {
         Reading::Away
     } else {

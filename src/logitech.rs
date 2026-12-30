@@ -43,6 +43,8 @@ pub enum Fault {
 enum Answer {
     Said([u8; 16]),
     Refused,
+    /// It knows the question, but not now.
+    Occupied,
     Unreachable,
     Old,
 }
@@ -54,6 +56,7 @@ fn question(line: &mut dyn Line, device: u8, feature: u8, function: u8, with: &[
     bytes[4..4 + with.len()].copy_from_slice(with);
     let pick = |r: &[u8]| match r {
         [0x11, d, f, c, rest @ ..] if (*d, *f, *c) == (device, feature, call) && rest.len() >= 16 => Some(Answer::Said(rest[..16].try_into().ok()?)),
+        [0x11, d, 0xFF, f, c, 0x08, ..] if (*d, *f, *c) == (device, feature, call) => Some(Answer::Occupied),
         [0x11, d, 0xFF, f, c, ..] if (*d, *f, *c) == (device, feature, call) => Some(Answer::Refused),
         [0x10, d, 0x8F, f, c, 0x01, ..] if (*d, *f, *c) == (device, feature, call) => Some(Answer::Old),
         [0x10, d, 0x8F, f, c, ..] if (*d, *f, *c) == (device, feature, call) => Some(Answer::Unreachable),
@@ -73,7 +76,7 @@ fn question(line: &mut dyn Line, device: u8, feature: u8, function: u8, with: &[
             Some(Answer::Refused) => return Err(Fault::Unknown),
             Some(Answer::Unreachable) => return Err(Fault::Silent),
             Some(Answer::Old) => return Err(Fault::Old),
-            None => {}
+            Some(Answer::Occupied) | None => {}
         }
     }
     Err(Fault::Silent)
@@ -100,7 +103,13 @@ pub fn battery(line: &mut dyn Line, device: u8) -> Result<Reading, Fault> {
     }
     if let Some(at) = place(line, device, STATUS)? {
         let [percent, _, state, ..] = question(line, device, at, 0, &[])?;
-        return Ok(Reading::Level { percent: percent.min(100), charging: matches!(state, 1..=4) });
+        // The percentage only counts while it's in use. Otherwise nought means that it can't tell.
+        return Ok(match (percent, state) {
+            (0, 3) => Reading::Level { percent: 100, charging: true },
+            (0, 1 | 2 | 4) => Reading::Filling,
+            (0, 5..) => Reading::On,
+            _ => Reading::Level { percent: percent.min(100), charging: matches!(state, 1..=4) },
+        });
     }
     if let Some(at) = place(line, device, VOLTAGE)? {
         let [high, low, flags, ..] = question(line, device, at, 0, &[])?;
@@ -131,10 +140,12 @@ fn number(line: &mut dyn Line, device: u8, long: bool, place: u8, with: u8) -> R
 
 /// The battery of one that speaks the first version.
 pub fn old_battery(line: &mut dyn Line, device: u8) -> Result<Reading, Fault> {
+    // The two places say it in different ways.
     let charging = |state: u8| matches!(state, 0x21..=0x26);
+    let charges = |state: u8| matches!(state >> 6, 1 | 2);
     let mut said = |place| number(line, device, false, place, 0).map_err(Fault::Broken)?.ok_or(Fault::Silent);
     match said(0x0D)?.as_deref() {
-        Some([percent @ 0..=100, _, state, ..]) => return Ok(Reading::Level { percent: *percent, charging: charging(*state) }),
+        Some([percent @ 0..=100, _, state, ..]) => return Ok(Reading::Level { percent: *percent, charging: charges(*state) }),
         Some(_) => return Err(Fault::Unknown),
         None => {}
     }
@@ -191,7 +202,12 @@ pub fn taken(line: &mut dyn Line, bolt: bool) -> Result<Option<Vec<(u8, Option<S
         let about = match number(line, ITSELF, true, 0xB5, what)? {
             Some(Some(about)) => about,
             Some(None) => continue,
-            None => return Ok(None),
+            None if device == 1 => return Ok(None),
+            // It has a list, and was only too slow: whatever is there is asked itself.
+            None => {
+                all.push((device, Some(String::new())));
+                continue;
+            }
         };
         // A mouse, a trackball, or one that it can't tell.
         if !matches!(about.get(kind_at).map(|kind| kind & 0x0F), Some(0 | 2 | 8)) {
@@ -217,9 +233,14 @@ fn open(api: &HidApi, info: &DeviceInfo) -> Result<Hid, String> {
     Ok(line)
 }
 
+/// What its name is remembered by. Not by `via`: which of two receivers is the first changes when one is taken out.
+fn key(info: &DeviceInfo, device: u8) -> String {
+    format!("{}/{device}", info.path().to_string_lossy())
+}
+
 /// One of them, if it's a mouse or a headset with a battery. `called` is what its receiver has it down as.
-fn one(line: &mut dyn Line, memory: &mut Memory, seen: &mut Seen, (via, device, link): (String, u8, Link), called: Option<String>) -> Option<Found> {
-    let known = memory.names.get(&via).cloned();
+fn one(line: &mut dyn Line, memory: &mut Memory, seen: &mut Seen, key: String, (via, device, link): (String, u8, Link), called: Option<String>) -> Option<Found> {
+    let known = memory.names.get(&key).cloned();
     if known == Some(None) {
         return None;
     }
@@ -234,6 +255,11 @@ fn one(line: &mut dyn Line, memory: &mut Memory, seen: &mut Seen, (via, device, 
     let reading = match reading {
         Ok(reading) => reading,
         Err(Fault::Silent) => Reading::Away,
+        // Its receiver is there and only stumbled, as they do now and then with a mouse asleep. That doesn't mean that the mouse is gone.
+        Err(Fault::Broken(why)) if link == Link::Radio => {
+            seen.failed(format!("{via}: {why}"));
+            Reading::Away
+        }
         Err(why) => {
             // Everything with a cable for good ends up here, and there's nothing wrong with that.
             if link != Link::Cable {
@@ -247,7 +273,7 @@ fn one(line: &mut dyn Line, memory: &mut Memory, seen: &mut Seen, (via, device, 
             let new = if old { Some((Device::Mouse, called.unwrap_or_default())) } else { name(line, device).unwrap_or(Some((Device::Mouse, String::new()))) };
             // Not remembered while it didn't say, so it's asked again.
             if new.as_ref().is_none_or(|(_, name)| !name.is_empty()) {
-                memory.names.insert(via.clone(), new.clone());
+                memory.names.insert(key, new.clone());
             }
             Some(new?)
         }
@@ -287,7 +313,7 @@ pub fn read(api: &HidApi, memory: &mut Memory, seen: &mut Seen, wanted: &dyn Fn(
         let bluetooth = if by_bluetooth(info) { crate::bluetooth::address(&info.path().to_string_lossy()).map(|address| format!("bt/{address}")) } else { None };
         let link = if by_bluetooth(info) { Link::Bluetooth } else { Link::Cable };
         let itself = bluetooth.unwrap_or_else(|| base.clone());
-        if !is_receiver(product) && (skip(&itself) || memory.names.get(&itself) == Some(&None)) {
+        if !is_receiver(product) && (skip(&itself) || memory.names.get(&key(info, ITSELF)) == Some(&None)) {
             continue;
         }
         let mut line = match open(api, info) {
@@ -301,17 +327,19 @@ pub fn read(api: &HidApi, memory: &mut Memory, seen: &mut Seen, wanted: &dyn Fn(
             }
         };
         if !is_receiver(product) {
-            found.extend(one(&mut line, memory, seen, (itself, ITSELF, link), None).filter(|f| wanted(f.kind)));
+            found.extend(one(&mut line, memory, seen, key(info, ITSELF), (itself, ITSELF, link), None).filter(|f| wanted(f.kind)));
         } else if LIGHTSPEED.contains(&product) {
             for device in 1..=2 {
                 let via = format!("{base}/{device}");
                 // Hardly anyone has a second one there, and nobody should wait for that each time the popup opens.
-                if device == 2 && memory.seldom.get(&via).is_some_and(|(since, _)| since.elapsed() < SELDOM) {
+                let has_second = matches!(memory.names.get(&key(info, 2)), Some(Some(_)));
+                if device == 2 && !has_second && memory.seldom.get(&via).is_some_and(|(since, _)| since.elapsed() < SELDOM) {
                     break;
                 }
-                let is_there = if skip(&via) { None } else { one(&mut line, memory, seen, (via.clone(), device, Link::Radio), None) };
-                // Nothing is behind the second place if nothing answers at the first.
-                let more = is_there.as_ref().is_some_and(Found::is_live) || memory.names.get(&via) == Some(&None);
+                let hidden = skip(&via);
+                let is_there = if hidden { None } else { one(&mut line, memory, seen, key(info, device), (via.clone(), device, Link::Radio), None) };
+                // Nothing is behind the second place if nothing answers at the first, unless there was before.
+                let more = hidden || has_second || is_there.as_ref().is_some_and(Found::is_live) || memory.names.get(&key(info, device)) == Some(&None);
                 if device == 2 && !is_there.as_ref().is_some_and(Found::is_live) {
                     memory.seldom.insert(via, (Instant::now(), Reading::Away));
                 }
@@ -331,7 +359,7 @@ pub fn read(api: &HidApi, memory: &mut Memory, seen: &mut Seen, wanted: &dyn Fn(
             for (device, called) in list {
                 let via = format!("{base}/{device}");
                 if called.is_some() && !skip(&via) {
-                    found.extend(one(&mut line, memory, seen, (via, device, Link::Radio), called));
+                    found.extend(one(&mut line, memory, seen, key(info, device), (via, device, Link::Radio), called));
                 }
             }
         }
@@ -402,3 +430,61 @@ pub const FAMILIES: &[Family] = &[
     },
     Family { maker: LOGITECH, kind: Device::Headset, at: &[at(0x000C, 0x0001)], ask: headset, seldom: false, products: &[(0x0AC4, Link::Radio, "G535")] },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Says what it is, is called and holds, whatever it's asked.
+    struct Made(u8, &'static [u8], Vec<Vec<u8>>);
+
+    impl Line for Made {
+        fn send(&mut self, q: &[u8]) -> Result<(), String> {
+            let mut r = [&q[..4], &[0; 16]].concat();
+            match (q[2], q[3] >> 4) {
+                (0, _) => r[4] = q[5].max(1),
+                (5, 0) => r[4] = self.1.len() as u8,
+                (5, 1) => r[4..4 + self.1.len()].copy_from_slice(self.1),
+                (5, _) => r[4] = self.0,
+                _ => r[4] = 50,
+            }
+            self.2.push(r);
+            Ok(())
+        }
+        fn receive(&mut self, _: Duration) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.2.pop())
+        }
+    }
+
+    #[test]
+    fn a_receiver_that_becomes_the_first_keeps_its_own_names() {
+        let (mut memory, mut seen) = (Memory::default(), Seen::default());
+        let mut ask = |path: &str, kind, name| one(&mut Made(kind, name, Vec::new()), &mut memory, &mut seen, path.into(), ("046D:C547/1".into(), 1, Link::Radio), None).map(|found| found.name);
+        assert_eq!(ask("a/1", 0, b"G915"), None);
+        // The keyboard's receiver was taken out, so the mouse's is the first now.
+        assert_eq!(ask("b/1", 3, b"G502"), Some("G502".into()));
+    }
+
+    /// A receiver that takes no question.
+    struct Stumbles;
+
+    impl Line for Stumbles {
+        fn send(&mut self, _: &[u8]) -> Result<(), String> {
+            Err("A device attached to the system is not functioning. (os error 31)".into())
+        }
+        fn receive(&mut self, _: Duration) -> Result<Option<Vec<u8>>, String> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_mouse_is_not_gone_because_its_receiver_stumbles() {
+        let ask = |link| {
+            let mut seen = Seen::default();
+            (one(&mut Stumbles, &mut Memory::default(), &mut seen, "a/1".into(), ("046D:C54D/1".into(), 1, link), None).map(|found| found.reading), seen.is_fine())
+        };
+        // It's still written down, and the list of what's plugged in is made anew.
+        assert_eq!(ask(Link::Radio), (Some(Reading::Away), false));
+        assert_eq!(ask(Link::Cable), (None, true));
+    }
+}

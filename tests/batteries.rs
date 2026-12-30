@@ -127,6 +127,17 @@ fn one_message_for_each_discharge() {
     assert!(hear(level(15)));
 }
 
+/// The file with the levels couldn't be opened at the start, and there was a message before it could.
+#[test]
+fn a_message_from_before_the_levels_were_read_does_not_come_twice() {
+    let mut before = both();
+    before.devices[0].known.hear(level(40), 1000, &Prefs::default());
+    let mut meanwhile = both();
+    assert!(meanwhile.devices[0].known.hear(level(14), 2000, &Prefs::default()).is_some());
+    let mut kept = before.after(&meanwhile);
+    assert_eq!(kept.devices[0].known.hear(level(14), 2300, &Prefs::default()), None);
+}
+
 #[test]
 fn what_was_last_known_stays_in_sight() {
     let mut kept = both();
@@ -429,4 +440,26 @@ fn what_was_seen_is_only_written_when_it_has_changed() {
     note(&file, "no headset");
     assert_eq!((written(), fs::read_to_string(&file).unwrap().as_str()), (true, "no headset"));
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_mouse_that_says_nought_while_it_charges_is_not_empty() {
+    // Its percentage only counts while it's in use. Then it's charging, slowly charging, full, or too warm to go on.
+    let ask = |state| logitech::battery(&mut Pretend::new(a_mouse(0x1000, [0, 0, state])), 1);
+    assert_eq!([1, 2, 4].map(ask), [Ok(Reading::Filling), Ok(Reading::Filling), Ok(Reading::Filling)]);
+    assert_eq!([3, 6, 0].map(ask), [Ok(Reading::Level { percent: 100, charging: true }), Ok(Reading::On), Ok(level(0))]);
+}
+
+#[test]
+fn a_mouse_that_is_busy_is_asked_again() {
+    // It says so with an error of its own, such as while G HUB is talking to it.
+    let busy = |q: &[u8]| long(&[0x11, 1, 0xFF, q[2], q[3], 0x08]);
+    let (mut speak, mut asked) = (a_mouse(0x1004, [72, 4, 0]), 0);
+    let mut once = Pretend::new(|q: &[u8]| {
+        asked += 1;
+        if asked == 2 { vec![busy(q)] } else { speak(q) }
+    });
+    assert_eq!(logitech::battery(&mut once, 1), Ok(level(72)));
+    // Still busy: it's there, and didn't say.
+    assert_eq!(logitech::battery(&mut Pretend::new(|q: &[u8]| vec![busy(q)]), 1), Err(Fault::Silent));
 }

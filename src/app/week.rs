@@ -97,7 +97,7 @@ impl App {
         }
         words.extend(item.known.week.words(now, east));
         if words.is_empty() {
-            words.push(if face.awake && item.known.last.is_none() { "Shows once a game uses it" } else { "Learning how long it lasts" }.into());
+            words.push(if item.known.now == Some(charge::Reading::On) && item.known.last.is_none() { "Shows once a game uses it" } else { "Learning how long it lasts" }.into());
         }
         let foot = sheet.bottom() - 20.0;
         write(painter, pos2(sheet.left() + 22.0, foot), &words[0], medium(12.5), 140.0 + if words.len() == 1 { 120.0 } else { 0.0 }, QUIET);

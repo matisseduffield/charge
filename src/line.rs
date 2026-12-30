@@ -65,6 +65,9 @@ pub fn padded(start: &[u8], long: usize) -> Vec<u8> {
     all
 }
 
+/// How long to wait before it's tried once more.
+const STUMBLE: Duration = Duration::from_millis(150);
+
 /// Real devices. Some take short questions on another path than long ones, and answers may come in on either.
 pub struct Hid {
     pub to: hidapi::HidDevice,
@@ -88,7 +91,16 @@ impl Line for Hid {
             Some(also) if self.by_the_other == Some(bytes[0]) => also,
             _ => &self.to,
         };
-        path.write(bytes).map(|_| ()).map_err(|e| e.to_string())
+        let since = Instant::now();
+        let sent = path.write(bytes).or_else(|why| {
+            // A receiver that's busy may turn one away at once, and take it a moment later. One that keeps it waiting isn't asked again.
+            if since.elapsed() > STUMBLE {
+                return Err(why);
+            }
+            std::thread::sleep(STUMBLE);
+            path.write(bytes)
+        });
+        sent.map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn receive(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, String> {

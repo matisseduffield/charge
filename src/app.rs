@@ -118,6 +118,10 @@ impl App {
                 Event::Opened { menu } => {
                     motion::settle(false);
                     self.page = if menu { Page::Menu } else { Page::Rings };
+                    // Whatever the keyboard was on the last time.
+                    if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|_| self.settings.is_none()) {
+                        ctx.memory_mut(|memory| memory.surrender_focus(id));
+                    }
                     (self.waiting, self.unseen, self.problem) = (false, true, false);
                     (self.opened, self.had_focus, self.looked) = (Instant::now(), false, None);
                     if menu {

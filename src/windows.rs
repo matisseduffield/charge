@@ -2,28 +2,67 @@
 //! about whatever is connected by Bluetooth.
 
 use crate::{Reading, bluetooth::Node};
-use std::ptr::{null, null_mut};
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+};
 use windows_sys::Win32::{
     Devices::{
         DeviceAndDriverInstallation::{
-            CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_PropertyW, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW, CR_SUCCESS,
+            CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_PropertyW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_Get_Device_IDW, CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW, CM_Get_Parent, CM_Locate_DevNodeW, CM_NOTIFY_ACTION, CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_Register_Notification,
+            CR_SUCCESS, HCMNOTIFICATION,
         },
         HumanInterfaceDevice::{
-            HIDP_CAPS, HIDP_REPORT_TYPE, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData, HidD_GetFeature, HidD_GetInputReport, HidD_GetPreparsedData, HidP_Feature, HidP_GetCaps,
+            HIDP_CAPS, HIDP_REPORT_TYPE, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData, HidD_GetFeature, HidD_GetHidGuid, HidD_GetInputReport, HidD_GetPreparsedData, HidP_Feature, HidP_GetCaps,
             HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength, PHIDP_PREPARSED_DATA,
         },
     },
     Foundation::{CloseHandle, DEVPROPKEY, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification},
+    },
     UI::{
         Input::{GetRawInputData, GetRawInputDeviceInfoW, GetRegisteredRawInputDevices, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_HEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RIDI_DEVICENAME, RegisterRawInputDevices},
-        WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageW, HWND_MESSAGE, MSG, SetTimer, WM_INPUT, WM_TIMER},
+        WindowsAndMessaging::{CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW, DestroyWindow, GetMessageW, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC, SetTimer, WM_INPUT, WM_TIMER},
     },
 };
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+/// Says so when something was plugged in or out, and when the PC has woken up. Nothing runs in between. It's said on a thread of Windows'
+/// own, which mustn't be kept, and for as long as the program runs. Gives back whether Windows agreed to each.
+pub fn when_stirred(tell: impl Fn() + Send + Sync + 'static) -> [bool; 2] {
+    type Tell = Box<dyn Fn() + Send + Sync>;
+    unsafe extern "system" fn plugged(_: HCMNOTIFICATION, tell: *const c_void, what: CM_NOTIFY_ACTION, _: *const CM_NOTIFY_EVENT_DATA, _: u32) -> u32 {
+        if matches!(what, CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL | CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) {
+            // SAFETY: it's the one from below, which is never given back.
+            unsafe { (*tell.cast::<Tell>())() };
+        }
+        0
+    }
+    unsafe extern "system" fn woken(tell: *const c_void, what: u32, _: *const c_void) -> u32 {
+        if what == PBT_APMRESUMEAUTOMATIC {
+            // SAFETY: as above.
+            unsafe { (*tell.cast::<Tell>())() };
+        }
+        0
+    }
+    let tell: *mut Tell = Box::into_raw(Box::new(Box::new(tell)));
+    let mut filter = CM_NOTIFY_FILTER { cbSize: size_of::<CM_NOTIFY_FILTER>() as u32, ..Default::default() };
+    let (mut listening, mut sleeping) = (Default::default(), null_mut());
+    let mut asked = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(woken), Context: tell.cast() };
+    // SAFETY: both are copied before this comes back, and `tell` stays.
+    unsafe {
+        HidD_GetHidGuid(&mut filter.u.DeviceInterface.ClassGuid);
+        [
+            CM_Register_Notification(&filter, tell.cast(), Some(plugged), &mut listening) == CR_SUCCESS,
+            PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, (&raw mut asked).cast(), &mut sleeping) == 0,
+        ]
+    }
 }
 
 struct Open(HANDLE);
@@ -218,6 +257,21 @@ pub fn east() -> i64 {
     };
     // A moment goes by between the two, and it's always whole quarters of an hour.
     ((seconds(GetLocalTime) - seconds(GetSystemTime)) as f64 / 900.0).round() as i64 * 900
+}
+
+/// The paths of all that's plugged in, one after the other, each with a nought at its end. `None` if Windows won't say.
+pub fn plugged() -> Option<Vec<u16>> {
+    let (mut class, mut long) = (windows_sys::core::GUID::default(), 0);
+    // SAFETY: the number is written into `class`, and the list gets as much room as was asked for.
+    unsafe {
+        HidD_GetHidGuid(&mut class);
+        if CM_Get_Device_Interface_List_SizeW(&mut long, &class, null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return None;
+        }
+        let mut list = vec![0u16; long as usize];
+        // One that's plugged in right now may need more room than there is, and then it's said the next time.
+        (CM_Get_Device_Interface_ListW(&class, null(), list.as_mut_ptr(), long, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS).then_some(list)
+    }
 }
 
 /// Everything Windows has listed for Bluetooth devices, also those that are off just now.

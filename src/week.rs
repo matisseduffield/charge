@@ -24,8 +24,8 @@ impl Week {
         match self.points[..] {
             // It stayed the same, so only the end of it moves on.
             [.., (_, before), (_, last)] if before == percent && last == percent => _ = self.points.pop(),
-            // Within an hour only the newest counts, but for where a charge began or ended.
-            [.., (_, before), (at, last)] if at / HOUR == when / HOUR && (before >= last && last >= percent || before <= last && last <= percent) => _ = self.points.pop(),
+            // Within an hour only the newest counts, but for where a charge began or ended. A level can waver by a point or two.
+            [.., (_, before), (at, last)] if at / HOUR == when / HOUR && (before >= last && last >= percent || before <= last && last <= percent || before.abs_diff(last) <= 2) => _ = self.points.pop(),
             _ => {}
         }
         self.points.push((when, percent));
@@ -171,6 +171,18 @@ mod tests {
         // Resting takes no room at all.
         (0..1000).for_each(|hour| week.add(now + hour * HOUR, 50));
         assert_eq!(week.points.iter().filter(|(_, percent)| *percent == 50).count(), 2);
+    }
+
+    /// Some levels are worked out from a voltage, and go to and fro between two.
+    #[test]
+    fn a_level_that_wavers_keeps_all_seven_days() {
+        let mut week = Week::default();
+        for minute in 0..7 * 24 * 60u64 {
+            week.add(NOW + minute * 60, 90 - (minute / 200) as u8 - (minute % 2) as u8);
+        }
+        assert!(week.points.len() <= 7 * 24 + 1, "{}", week.points.len());
+        assert_eq!(week.points[0].0 / HOUR, NOW / HOUR);
+        assert_eq!(week.charged(), None);
     }
 
     #[test]

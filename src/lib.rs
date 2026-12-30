@@ -15,6 +15,7 @@ pub mod hyperx;
 pub mod icons;
 pub mod keep;
 pub mod line;
+pub mod listed;
 pub mod logitech;
 pub mod others;
 pub mod prefs;

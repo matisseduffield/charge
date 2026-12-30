@@ -10,7 +10,7 @@ pub struct Screen {
     pub ctx: egui::Context,
     pub app: App,
     tell: mpsc::Sender<Event>,
-    asked: mpsc::Receiver<()>,
+    asked: mpsc::Receiver<crate::reader::Wake>,
     time: f64,
     texts: Vec<(String, Rect)>,
     /// Everything drawn, as one box.
@@ -355,7 +355,8 @@ fn the_settings_fit_on_a_low_screen() {
             if s.words().contains(&"Advanced options") {
                 s.press("Advanced options");
             }
-            assert!(s.words().contains(&"About") && s.words().contains(&"Quit"));
+            // Quitting is in the menu of the icon.
+            assert!(s.words().contains(&"About") && !s.words().contains(&"Quit"));
             if section == Section::General {
                 s.press("Reset every setting");
                 s.press("Reset");
@@ -861,4 +862,58 @@ fn a_week_of_something_that_is_gone_leads_back() {
     s.press("Mouse");
     s.open(false);
     assert_eq!(s.app.page, Page::Rings);
+}
+
+/// It came at 30%, and that was too soon for someone.
+#[test]
+fn a_message_that_is_put_off_still_comes() {
+    let mut s = Screen::with(level(72), level(38));
+    let hear = |s: &Screen, percent| s.app.reader.kept.lock().unwrap().devices[0].known.hear(level(percent), reader::clock(), &s.prefs()).is_some();
+    s.settings(Section::Messages);
+    s.press("30%");
+    assert_eq!([30, 27].map(|percent| hear(&s, percent)), [true, false]);
+    s.press("20%");
+    assert_eq!([26, 20, 21, 19].map(|percent| hear(&s, percent)), [false, true, false, false]);
+}
+
+/// The window itself is only there to be moved.
+#[test]
+fn the_first_tab_in_the_settings_goes_to_something() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::Devices);
+    s.frame(vec![E::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    s.wait(0.3);
+    let focus = s.ctx.memory(|memory| memory.focused());
+    assert_eq!(focus, Some(Id::unique(("section", Section::Devices))));
+}
+
+#[test]
+fn a_headset_that_charges_has_nothing_to_do_with_games() {
+    let mut s = Screen::with(level(72), Reading::Filling);
+    s.open(false);
+    s.press("Charging");
+    assert!(s.words().contains(&"No level yet") && s.words().contains(&"Learning how long it lasts"), "{:?}", s.words());
+}
+
+#[test]
+fn a_long_name_leaves_room_for_how_it_is() {
+    let mut all = HOUSE.to_vec();
+    all[5] = (Device::Headset, "Arctis Nova Pro Wireless X", Reading::Busy);
+    all[6] = (Device::Mouse, "Basilisk V3 Pro 35K Phantom", Reading::Filling);
+    let mut s = Screen::of(&all, 1.0);
+    s.settings(Section::Devices);
+    for (at, (text, rect)) in s.texts.iter().enumerate() {
+        assert!(s.texts[at + 1..].iter().all(|(_, other)| !rect.shrink(0.5).intersects(other.shrink(0.5))), "{text} runs into another");
+    }
+}
+
+/// Someone pressed Tab, and then clicked beside it.
+#[test]
+fn it_opens_without_anything_chosen() {
+    let mut s = opened();
+    s.frame(vec![E::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    assert!(s.ctx.memory(|memory| memory.focused()).is_some());
+    s.app.close();
+    s.open(false);
+    assert_eq!(s.ctx.memory(|memory| memory.focused()), None);
 }
