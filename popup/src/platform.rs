@@ -28,7 +28,7 @@ pub fn call_it(name: &'static str) {
     let _ = NAME.set(name);
 }
 
-fn name() -> &'static str {
+pub(crate) fn name() -> &'static str {
     NAME.get().copied().unwrap_or("Popup")
 }
 
@@ -50,7 +50,7 @@ pub fn documents() -> Option<PathBuf> {
     (found && long > 0).then(|| std::ffi::OsString::from_wide(&path[..long]).into())
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -491,6 +491,12 @@ pub fn free_height() -> i32 {
     screen.free(&screen.aim(None, anchor()))
 }
 
+/// How much of the screen a window can take up, in the screen's own dots.
+pub fn free_room() -> (i32, i32) {
+    let work = here().work;
+    (work.right - work.left, work.bottom - work.top)
+}
+
 // ------------------------------------------------------------ closing without the focus
 
 fn sight(window: Window) -> Sight {
@@ -546,8 +552,14 @@ pub fn left_menu() {
 fn clicked(shell: &Shell, menu: bool) {
     let window = shell.window;
     if SPREAD.load(Relaxed) {
-        window.show();
-        return;
+        if !menu {
+            window.show();
+            return;
+        }
+        // The menu comes from the same window, so the settings make way for it. Minimised, they'd take it along.
+        window.cloak(true);
+        window.unminimise();
+        window.gather();
     }
     unsafe {
         // The click already took the focus, which closed the popup: that was the whole point of it.
@@ -724,6 +736,39 @@ pub fn play(file: &'static [u8]) {
 pub fn may_disturb() -> bool {
     let mut state = 0;
     unsafe { SHQueryUserNotificationState(&mut state) >= 0 && ![QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME].contains(&state) }
+}
+
+/// Whether something fills the screen that's in use, such as a game or a film, or someone would be disturbed for another reason. A game in
+/// a window without edges looks like any other to `may_disturb`. An ordinary window that's as big as it can be doesn't count, though it
+/// reaches past the edges of the screen where the bar hides itself.
+pub fn is_taken() -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(front, &mut process);
+        let mut class = [0u16; 64];
+        let long = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let desktop = ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&String::from_utf16_lossy(&class[..long]).as_str());
+        if front.is_null() || process == GetCurrentProcessId() || desktop {
+            return !may_disturb();
+        }
+        let mut screen: MONITORINFO = std::mem::zeroed();
+        screen.cbSize = size_of::<MONITORINFO>() as u32;
+        let mut rect: RECT = std::mem::zeroed();
+        GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut screen);
+        GetWindowRect(front, &mut rect);
+        let whole = screen.rcMonitor;
+        let fills = rect.left <= whole.left && rect.top <= whole.top && rect.right >= whole.right && rect.bottom >= whole.bottom;
+        let ordinary = IsZoomed(front) != 0 && GetWindowLongPtrW(front, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
+        fills && !ordinary || !may_disturb()
+    }
+}
+
+/// Opens the popup as a click on the icon would.
+pub fn open_popup() {
+    if !tray_window().is_null() {
+        unsafe { PostMessageW(tray_window(), OPEN, 0, 0) };
+    }
 }
 
 /// One quiet message from Windows, without a sound, which waits while it's asked not to disturb.
@@ -1417,6 +1462,18 @@ mod tests {
             ONCE.store(true, Relaxed);
             PostMessageW(tray_window(), OPEN, 0, 0);
             assert!(go_on(&heard, Event::Shown, 700), "it only says so once");
+
+            // The menu can be had while the settings are open, also minimised.
+            for how in [SW_SHOW, SW_MINIMIZE] {
+                popup.spread();
+                ShowWindow(hwnd, how);
+                go_on(&heard, Event::Shown, 300);
+                PostMessageW(tray_window(), TRAY, 0, WM_RBUTTONUP as LPARAM);
+                assert!(go_on(&heard, Event::Shown, 4000));
+                assert!(popup.visible() && IsIconic(hwnd) == 0 && MENU.load(Relaxed) && !SPREAD.load(Relaxed));
+                popup.hide();
+                HIDDEN_AT.store(0, Relaxed);
+            }
         }
     }
 }

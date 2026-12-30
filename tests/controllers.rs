@@ -228,3 +228,14 @@ fn looking_for_real_ones_is_harmless() {
     let east = charge::windows::east();
     assert!(east.abs() <= 14 * 3600 && east % 900 == 0, "{east}");
 }
+
+#[test]
+fn a_rough_level_that_wavers_is_told_once() {
+    let mut known = charge::keep::Known::default();
+    let prefs = Prefs { low_at: 30, ..Default::default() };
+    let mut heard = |step, charging| known.hear(Reading::Rough { step, charging }, 1000, &prefs).is_some();
+    let steps = [Step::Full, Step::Medium, Step::Low, Step::Medium, Step::Low, Step::Medium, Step::Medium, Step::Low];
+    assert_eq!(steps.map(|step| heard(step, false)), [false, false, true, false, false, false, false, false]);
+    // Charged, or with another battery in it, the next time counts.
+    assert_eq!([(Step::Low, true), (Step::Low, false), (Step::Full, false), (Step::Low, false)].map(|(step, charging)| heard(step, charging)), [false, true, false, true]);
+}

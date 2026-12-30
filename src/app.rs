@@ -13,12 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod card;
 mod empty;
 mod parts;
 mod settings;
 mod week;
 #[cfg(test)]
 mod pictures;
+#[cfg(test)]
+mod monkey_tests;
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +86,7 @@ impl App {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        popup::ending::at_last(reader.last_word());
         platform::set_anchor(reader.kept.lock().unwrap().anchor);
         let (tell, events) = mpsc::channel();
         let waker = cc.egui_ctx.clone();
@@ -117,6 +121,10 @@ impl App {
             match event {
                 Event::Opened { menu } => {
                     motion::settle(false);
+                    // The menu was asked for while they were open.
+                    if menu && self.settings.take().is_some() {
+                        (self.toast, self.size) = (None, Vec2::ZERO);
+                    }
                     self.page = if menu { Page::Menu } else { Page::Rings };
                     // Whatever the keyboard was on the last time.
                     if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|_| self.settings.is_none()) {
@@ -168,6 +176,11 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         notice::drawn(&ctx);
+        // On a small screen the settings are drawn a little smaller, so that all of them fit.
+        let zoom = if self.settings.is_some() { settings::zoom(if cfg!(test) { (i32::MAX, i32::MAX) } else { platform::free_room() }, ctx.pixels_per_point() / ctx.zoom_factor()) } else { 1.0 };
+        if (zoom - ctx.zoom_factor()).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
         if self.settings.is_some() {
             self.draw_settings(ui);
             if self.settings.is_some() {
@@ -311,6 +324,8 @@ impl App {
         }
         if option(ui, row(2.0), (Icon::Power, RED), &format!("Quit {NAME}"), None) {
             self.window.hide();
+            // A test goes on.
+            #[cfg(not(test))]
             platform::leave();
         }
     }

@@ -78,6 +78,7 @@ impl Known {
         }
         match (reading.level(), reading) {
             (Some((percent, charging)), _) => {
+                let before_that = self.step;
                 (self.last, self.step) = (Some(percent), reading.step());
                 // Also while it charges: nobody may have seen this charge begin.
                 self.told_full &= percent >= FULL - 3;
@@ -87,7 +88,7 @@ impl Known {
                 }
                 // The rough ones are far apart, and each may waver to the next.
                 let refilled = match reading.step() {
-                    Some(step) => matches!(step, Step::Medium | Step::Full),
+                    Some(step) => step == Step::Full || step == Step::Medium && before_that == Some(Step::Empty),
                     None => percent >= prefs.low_at + REFILLED,
                 };
                 if charging || refilled {
@@ -286,6 +287,8 @@ impl Item {
 /// Something there should be a message about.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Told {
+    pub id: u32,
+    pub kind: Device,
     pub label: String,
     pub percent: u8,
     /// If that's only roughly.
@@ -301,6 +304,32 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// The same message as it should be by now, for one that had to wait. None if it's no longer so: it has been put on the cable, or taken off.
+    pub fn still(&self, told: &Told, prefs: &Prefs) -> Option<Told> {
+        if !(if told.what == News::Low { prefs.low } else { prefs.full }) {
+            return None;
+        }
+        let mut told = told.clone();
+        // One that isn't there just now, or doesn't say, is as it was.
+        if let Some(item) = self.devices.iter().find(|item| item.id == told.id)
+            && let Some(Reading::Level { charging, .. } | Reading::Rough { charging, .. }) = item.known.now
+        {
+            if charging == (told.what == News::Low) {
+                return None;
+            }
+            let before = told.percent;
+            (told.percent, _) = item.known.now?.level()?;
+            told.step = item.known.now?.step();
+            // Someone has put another battery in.
+            if told.what == News::Low && told.percent > before + 10 {
+                return None;
+            }
+        } else if told.what == News::Low && self.devices.iter().any(|item| item.id == told.id && item.known.now == Some(Reading::Filling)) {
+            return None;
+        }
+        Some(told)
+    }
+
     /// What the popup shows: everything that's there, and what's gone only if nothing of its kind is. Mice come first.
     pub fn shown(&self, prefs: &Prefs) -> Vec<&Item> {
         let mut all = Vec::new();
@@ -479,8 +508,8 @@ impl Kept {
             !item.gone || Some(last) == newest || when.saturating_sub(last) < FORGOTTEN
         });
         let shown = self.shown(prefs);
-        let label = |id| shown.iter().find(|item| item.id == id).map(|item| Self::label(item, &shown));
-        news.into_iter().filter_map(|(id, percent, step, what)| Some(Told { label: label(id)?, percent, step, what })).collect()
+        let of = |id| shown.iter().find(|item| item.id == id).map(|item| (item.kind, Self::label(item, &shown)));
+        news.into_iter().filter_map(|(id, percent, step, what)| of(id).map(|(kind, label)| Told { id, kind, label, percent, step, what })).collect()
     }
 
     /// Which of the known ones each of these is.

@@ -9,18 +9,20 @@ use eframe::egui::{Event as E, PointerButton, RawInput, Shape};
 pub struct Screen {
     pub ctx: egui::Context,
     pub app: App,
-    tell: mpsc::Sender<Event>,
+    pub tell: mpsc::Sender<Event>,
     asked: mpsc::Receiver<crate::reader::Wake>,
     time: f64,
     texts: Vec<(String, Rect)>,
     /// Everything drawn, as one box.
     ink: Rect,
-    delay: Duration,
+    pub delay: Duration,
     focused: bool,
     pub paper: Paper,
+    /// The screen's dots to a point.
+    scale: f32,
     /// How much of the screen the bar leaves for the settings.
     high: f32,
-    folder: std::path::PathBuf,
+    pub folder: std::path::PathBuf,
 }
 
 impl Screen {
@@ -37,7 +39,6 @@ impl Screen {
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!("charge-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(scale);
         look::style(&ctx);
         ctx.enable_accesskit();
         ctx.options_mut(|o| o.warn_on_id_clash = true);
@@ -47,7 +48,7 @@ impl Screen {
         let (reader, asked) = Reader::still(file, kept);
         let (tell, events) = mpsc::channel();
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
-        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, focused: true, paper: Paper::default(), high: f32::INFINITY, folder };
+        let mut screen = Self { ctx: ctx.clone(), app: App::with(ctx.clone(), window, reader, events), tell, asked, time: 0.0, texts: Vec::new(), ink: Rect::NOTHING, delay: Duration::MAX, focused: true, paper: Paper::default(), scale, high: f32::INFINITY, folder };
         screen.frame(Vec::new());
         screen
     }
@@ -65,10 +66,11 @@ impl Screen {
         }
     }
 
-    fn frame(&mut self, events: Vec<E>) {
+    pub fn frame(&mut self, events: Vec<E>) {
         self.time += 1.0 / 60.0;
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: self.focused, ..Default::default() };
-        input.viewports.entry(input.viewport_id).or_default().focused = Some(self.focused);
+        let view = input.viewports.entry(input.viewport_id).or_default();
+        (view.focused, view.native_pixels_per_point) = (Some(self.focused), Some(self.scale));
         self.app.take_events(&self.ctx.clone());
         let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
         self.delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
@@ -108,7 +110,7 @@ impl Screen {
     }
 
     /// The last one that says so: a page is drawn after the sidebar.
-    fn place(&self, words: &str) -> Pos2 {
+    pub fn place(&self, words: &str) -> Pos2 {
         self.texts.iter().rfind(|(t, _)| t == words).unwrap_or_else(|| panic!("{words} isn't in {:?}", self.words())).1.center()
     }
 
@@ -117,7 +119,7 @@ impl Screen {
         self.wait(1.0);
     }
 
-    fn prefs(&self) -> Prefs {
+    pub fn prefs(&self) -> Prefs {
         self.app.reader.prefs.lock().unwrap().clone()
     }
 
@@ -132,7 +134,7 @@ impl Screen {
         }
     }
 
-    fn words(&self) -> Vec<&str> {
+    pub fn words(&self) -> Vec<&str> {
         self.texts.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect()
     }
 }
@@ -916,4 +918,59 @@ fn it_opens_without_anything_chosen() {
     s.app.close();
     s.open(false);
     assert_eq!(s.ctx.memory(|memory| memory.focused()), None);
+}
+
+#[test]
+fn trying_a_message_brings_the_card() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::Messages);
+    s.press("Try it");
+    let (about, says) = reader::SHOWN.take().unwrap();
+    assert_eq!((about, says.as_str()), (format!("Low {}", u32::MAX), "Mouse at 15%. Time to charge it."));
+}
+
+#[test]
+fn a_card_goes_when_its_pressed_and_only_then() {
+    use charge::keep::{News, Told};
+    let told = Told { id: 3, kind: Device::Headset, label: "Headset".into(), percent: 15, step: None, what: News::Low };
+    let mut card = card::of(told, (50, 20));
+    assert_eq!(card.says, "Headset at 15%. Time to charge it.");
+    let sheet = Rect::from_min_size(pos2(ROOM, ROOM), card.size);
+    let ctx = egui::Context::default();
+    look::style(&ctx);
+    let mut time = 0.0;
+    let mut frame = |events: Vec<E>| {
+        let mut gone = false;
+        for (events, _) in [(events, ()), (Vec::new(), ())] {
+            time += 0.1;
+            let input = RawInput { screen_rect: Some(sheet.expand(ROOM)), time: Some(time), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| gone |= (card.draw)(ui, sheet));
+            out.textures_delta.clear();
+        }
+        gone
+    };
+    let click = |pos: Pos2, button| vec![E::PointerMoved(pos), E::PointerButton { pos, button, pressed: true, modifiers: Default::default() }, E::PointerButton { pos, button, pressed: false, modifiers: Default::default() }];
+    assert!(!frame(Vec::new()) && !frame(vec![E::PointerMoved(sheet.center())]));
+    assert!(!frame(click(sheet.min - vec2(10.0, 10.0), egui::PointerButton::Primary)), "beside it");
+    for (at, button) in [(sheet.center(), egui::PointerButton::Primary), (sheet.center(), egui::PointerButton::Secondary), (sheet.right_center() - vec2(24.0, 0.0), egui::PointerButton::Primary)] {
+        frame(vec![E::PointerMoved(at)]);
+        assert!(frame(click(at, button)));
+    }
+}
+
+#[test]
+fn on_a_small_screen_the_settings_are_drawn_smaller() {
+    let zoom = |room, scale| (settings::zoom(room, scale) * 100.0).round();
+    assert_eq!([zoom((2560, 1400), 1.0), zoom((1366, 720), 1.5), zoom((1280, 672), 1.25), zoom((1280, 672), 1.5), zoom((1280, 672), 1.75), zoom((0, 0), 1.0)], [100.0, 98.0, 100.0, 91.0, 78.0, 50.0]);
+}
+
+#[test]
+fn the_menu_can_be_had_while_the_settings_are_open() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::General);
+    s.open(true);
+    assert!(s.app.settings.is_none() && s.words().iter().any(|word| word.starts_with("Quit")));
+    s.settings(Section::General);
+    s.open(false);
+    assert!(s.app.settings.is_some(), "a click on the icon only brings them forward");
 }

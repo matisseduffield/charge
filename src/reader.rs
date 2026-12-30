@@ -2,7 +2,7 @@
 //! well, since the window sleeps while it's closed.
 
 use charge::{
-    Device, Step,
+    Device,
     find::{Found, Memory},
     keep::{Kept, News, Told},
     listed::Listed,
@@ -29,6 +29,8 @@ pub struct Reader {
     asked: Arc<AtomicU64>,
     /// The settings are there but couldn't be opened yet. What counts meanwhile is never written over them.
     unread: Arc<AtomicBool>,
+    /// What was last written down of the levels. None until they could be read, as they aren't written over before that.
+    written: Arc<Mutex<Option<Kept>>>,
     wake: mpsc::Sender<Wake>,
 }
 
@@ -37,13 +39,13 @@ impl Reader {
     pub fn start(file: PathBuf, changed: impl Fn() + Send + Sync + 'static) -> Self {
         let changed = Arc::new(changed);
         let levels = Kept::read(&file);
-        let mut levels_unread = levels.is_err();
+        let written = Arc::new(Mutex::new(levels.as_ref().ok().cloned()));
         let kept = Arc::new(Mutex::new(levels.unwrap_or_default()));
         let chosen = Prefs::read(&choices(&file));
         let unread = Arc::new(AtomicBool::new(chosen.is_err()));
         let prefs = Arc::new(Mutex::new(chosen.unwrap_or_default()));
         let (wake, woken) = mpsc::channel();
-        let reader = Self { kept: kept.clone(), prefs: prefs.clone(), file: file.clone(), asked: Arc::default(), unread: unread.clone(), wake };
+        let reader = Self { kept: kept.clone(), prefs: prefs.clone(), file: file.clone(), asked: Arc::default(), unread: unread.clone(), written: written.clone(), wake };
         let asked = reader.asked.clone();
         let stirred = reader.wake.clone();
         charge::windows::when_stirred(move || _ = stirred.send(Wake::Stirred));
@@ -52,15 +54,17 @@ impl Reader {
         watch_mouse(&kept, &prefs, &mouse, &changed);
         std::thread::spawn(move || {
             show_icon(&kept.lock().unwrap(), &prefs.lock().unwrap());
-            let mut written = kept.lock().unwrap().clone();
             let mut memory = Memory::default();
             let mut listed = Listed::default();
+            // What there's been a card about, for as long as it's still so.
+            let mut said: Vec<Told> = Vec::new();
             loop {
+                let mut levels_unread = written.lock().unwrap().is_none();
                 if levels_unread && let Ok(found) = Kept::read(&file) {
                     levels_unread = false;
                     let mut kept = kept.lock().unwrap();
-                    *kept = found.after(&kept);
-                    written = kept.clone();
+                    *kept = found.clone().after(&kept);
+                    *written.lock().unwrap() = Some(found);
                 }
                 let late = read_late(&prefs, &unread, &file);
                 let chosen = prefs.lock().unwrap().clone();
@@ -97,10 +101,21 @@ impl Reader {
                 if first || now != before || platform::is_open() {
                     changed();
                 }
-                if !levels_unread {
-                    write_down(&now, &mut written, &file);
+                write_down(&now, &written, &file);
+                // Whatever isn't so any more needn't be said, or be there any longer.
+                said.retain(|told| {
+                    let still = now.still(told, &chosen).is_some();
+                    if !still {
+                        popup::card::take_back(&about(told));
+                    }
+                    still
+                });
+                for told in news {
+                    let (kept, prefs) = (kept.clone(), prefs.clone());
+                    show(&told, &chosen, move |told| kept.lock().unwrap().still(told, &prefs.lock().unwrap()));
+                    said.retain(|old: &Told| about(old) != about(&told));
+                    said.push(told);
                 }
-                news.iter().for_each(|told| tell(told, &chosen));
                 // Whatever couldn't be read is tried again soon.
                 let minutes = if levels_unread || unread.load(Relaxed) { 1 } else { prefs.lock().unwrap().every };
                 let every = Duration::from_secs(60 * minutes);
@@ -116,6 +131,18 @@ impl Reader {
             }
         });
         reader
+    }
+
+    /// What to do right before the program ends: something may have changed since the last check, such as which devices are shown. Not
+    /// at any price, as whoever ends it doesn't wait.
+    pub fn last_word(&self) -> impl Fn() + Send + Sync + use<> {
+        let (kept, written, file) = (self.kept.clone(), self.written.clone(), self.file.clone());
+        move || {
+            let now = kept.try_lock().map(|kept| kept.clone());
+            if let Ok(now) = now {
+                write_down(&now, &written, &file);
+            }
+        }
     }
 
     pub fn ask_again(&self) {
@@ -179,7 +206,7 @@ impl Reader {
         let (wake, woken) = mpsc::channel();
         let chosen = Prefs::read(&choices(&file));
         let unread = Arc::new(AtomicBool::new(chosen.is_err()));
-        (Self { kept: Arc::new(Mutex::new(kept)), prefs: Arc::new(Mutex::new(chosen.unwrap_or_default())), file, asked: Arc::new(AtomicU64::new(clock())), unread, wake }, woken)
+        (Self { kept: Arc::new(Mutex::new(kept)), prefs: Arc::new(Mutex::new(chosen.unwrap_or_default())), file, asked: Arc::new(AtomicU64::new(clock())), unread, written: Arc::default(), wake }, woken)
     }
 }
 
@@ -257,11 +284,12 @@ fn read_late(prefs: &Mutex<Prefs>, unread: &AtomicBool, file: &Path) -> bool {
     late
 }
 
-/// If there's anything new, such as a level or where the popup was opened. Only the thread that asks does this, as two that write the
-/// same file at once get in each other's way. What couldn't be written is tried again after the next check.
-fn write_down(now: &Kept, written: &mut Kept, file: &Path) {
+/// If there's anything new, such as a level or where the popup was opened. One at a time, as two that write the same file at once get in
+/// each other's way. What couldn't be written is tried again after the next check.
+fn write_down(now: &Kept, written: &Mutex<Option<Kept>>, file: &Path) {
+    let mut written = written.lock().unwrap();
     // A new version that's starting has the files to itself.
-    if now != written && !platform::is_aside() && now.save(file).is_ok() {
+    if let Some(written) = &mut *written && now != written && !platform::is_aside() && now.save(file).is_ok() {
         written.clone_from(now);
     }
 }
@@ -278,6 +306,7 @@ fn choices(file: &Path) -> PathBuf {
 
 #[cfg(test)]
 thread_local! {
+    pub static SHOWN: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
     pub static HEARD: std::cell::Cell<Option<Sound>> = const { std::cell::Cell::new(None) };
 }
 
@@ -291,20 +320,30 @@ pub fn play(which: Sound, prefs: &Prefs) {
     }
 }
 
-pub fn tell(told: &Told, prefs: &Prefs) {
-    let Told { label, percent, step, what } = told;
-    let percent = *percent;
-    let picture = Picture { size: 64, dots: ring::ring(64, Some(percent), 0.06, 0.13, (prefs.amber, prefs.red)) };
-    let text = if *what == News::Low { "Time to charge it." } else { "It can come off the cable." };
-    let title = match step {
-        Some(Step::Empty) => format!("{label} is nearly empty"),
-        Some(step) => format!("{label} battery is {}", step.word().to_lowercase()),
-        None => format!("{label} at {percent}%"),
+/// What a card is about: only one at a time for each device, and for each thing there's to say.
+fn about(told: &Told) -> String {
+    format!("{:?} {}", told.what, told.id)
+}
+
+/// The card by the clock. `still` is asked for what it should say right before it's shown, which can be after a long game.
+pub fn show(told: &Told, prefs: &Prefs, still: impl Fn(&Told) -> Option<Told> + Send + 'static) {
+    let (told, prefs, name) = (told.clone(), prefs.clone(), about(told));
+    let mut heard = false;
+    let make = move || {
+        // A game can have gone on for hours.
+        let told = still(&told).filter(|_| !platform::is_aside())?;
+        // Once, also if a game comes in between and it's shown again.
+        if !std::mem::replace(&mut heard, true) {
+            play(if told.what == News::Low { Sound::Low } else { Sound::Full }, &prefs);
+        }
+        Some(crate::app::card::of(told, (prefs.amber, prefs.red)))
     };
-    platform::notify(picture, title, text.into());
-    if platform::may_disturb() {
-        play(if *what == News::Low { Sound::Low } else { Sound::Full }, prefs);
-    }
+    #[cfg(not(test))]
+    popup::card::show(&name, make);
+    #[cfg(test)]
+    let mut make = make;
+    #[cfg(test)]
+    SHOWN.set(make().map(|card| (name, card.says)));
 }
 
 fn show_icon(kept: &Kept, prefs: &Prefs) {
@@ -350,10 +389,10 @@ fn read(prefs: &Prefs, _: &Kept, _: &mut Memory, _: &mut Listed, _: bool) -> Vec
             "filling" => Reading::Filling,
             "missing" => continue,
             "on" => Reading::On,
-            "empty" => Reading::Rough { step: Step::Empty, charging: false },
-            "low" => Reading::Rough { step: Step::Low, charging: false },
-            "medium" => Reading::Rough { step: Step::Medium, charging: false },
-            "full" => Reading::Rough { step: Step::Full, charging: false },
+            "empty" => Reading::Rough { step: charge::Step::Empty, charging: false },
+            "low" => Reading::Rough { step: charge::Step::Low, charging: false },
+            "medium" => Reading::Rough { step: charge::Step::Medium, charging: false },
+            "full" => Reading::Rough { step: charge::Step::Full, charging: false },
             level => Reading::Level { percent: level.trim_end_matches('+').parse().unwrap_or(0), charging: level.ends_with('+') },
         };
         if prefs.shows(kind) {
@@ -422,22 +461,32 @@ mod tests {
     fn what_is_new_is_written_down_once() {
         let folder = std::env::temp_dir().join(format!("charge-written-{}", std::process::id()));
         let file = folder.join("charge.json");
-        let mut written = Kept::default();
-        write_down(&Kept::default(), &mut written, &file);
+        let written = Mutex::new(Some(Kept::default()));
+        write_down(&Kept::default(), &written, &file);
         assert!(!file.exists(), "there's nothing to write yet");
         // Only the place has changed, and no level.
         let now = Kept { anchor: Some((10, 20)), ..Default::default() };
-        write_down(&now, &mut written, &file);
+        write_down(&now, &written, &file);
         assert_eq!(Kept::load(&file), now);
         std::fs::remove_file(&file).unwrap();
-        write_down(&now, &mut written, &file);
+        write_down(&now, &written, &file);
         assert!(!file.exists(), "it was written already");
+        // Someone switches a device off and quits right away.
+        let (reader, _woken) = Reader::still(file.clone(), now.clone());
+        let last = reader.last_word();
+        last();
+        assert!(!file.exists(), "what was there couldn't be read, so it's left alone");
+        *reader.written.lock().unwrap() = Some(now.clone());
+        reader.kept.lock().unwrap().anchor = Some((50, 60));
+        last();
+        assert_eq!(Kept::load(&file).anchor, Some((50, 60)));
+        std::fs::remove_file(&file).unwrap();
         // A folder of that name is in the way. Once it's gone, the same is written after all.
         std::fs::create_dir(&file).unwrap();
         let now = Kept { anchor: Some((30, 40)), ..Default::default() };
-        write_down(&now, &mut written, &file);
+        write_down(&now, &written, &file);
         std::fs::remove_dir(&file).unwrap();
-        write_down(&now, &mut written, &file);
+        write_down(&now, &written, &file);
         assert_eq!(Kept::load(&file), now);
         std::fs::remove_dir_all(folder).unwrap();
     }

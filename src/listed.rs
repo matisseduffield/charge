@@ -13,6 +13,8 @@ pub struct Listed {
     /// The paths that were there, as Windows writes them, and since when.
     paths: Vec<u16>,
     since: Option<Instant>,
+    /// They're new. One that was plugged in only just now may not have said its name yet, so they're looked at once more.
+    new: bool,
 }
 
 impl Listed {
@@ -21,12 +23,14 @@ impl Listed {
         // First the paths: whatever is plugged in between the two is another path the next time.
         let paths = crate::windows::plugged();
         let same = self.since.is_some_and(|since| still(&self.paths, paths.as_deref(), since.elapsed()));
-        if anew || !same {
+        let new = paths.as_ref().is_some_and(|paths| *paths != self.paths);
+        if anew || !same || std::mem::take(&mut self.new) {
             self.api = HidApi::new().ok();
             // One that couldn't be looked at just now is tried again the next time.
             let whole = self.api.as_ref().is_some_and(|api| paths.as_deref().is_some_and(|paths| many(paths) == api.device_list().count()));
             self.since = whole.then(Instant::now);
             self.paths = paths.unwrap_or_default();
+            self.new = new;
         }
         self.api.as_ref()
     }
@@ -67,6 +71,8 @@ mod tests {
         let many = |listed: &mut Listed, anew| listed.get(anew).map(|api| api.device_list().count());
         let first = many(&mut listed, false);
         assert_eq!((many(&mut listed, false), many(&mut listed, true)), (first, first));
+        // The first of these was the second look at what was new.
+        assert!(!listed.new);
         listed.doubt();
         assert!(listed.since.is_none());
         assert_eq!(many(&mut listed, false), first);

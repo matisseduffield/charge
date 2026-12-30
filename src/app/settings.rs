@@ -10,6 +10,13 @@ use charge::{
 use parts::*;
 
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
+/// Every page fits in this height.
+const LOWEST: f32 = 492.0;
+
+/// How big they're drawn, where there's this much room in the screen's own dots, and this many of those to a point.
+pub fn zoom((wide, high): (i32, i32), scale: f32) -> f32 {
+    (wide as f32 / (SETTINGS.x * scale)).min(high as f32 / (LOWEST * scale)).clamp(0.5, 1.0)
+}
 const SIDE: f32 = 192.0;
 const EDGE: f32 = 24.0;
 /// Where pages begin, under their title.
@@ -257,6 +264,7 @@ impl App {
         }
         if line(ui, row(room, top, 1), Icon::Battery, LEAF, "Something missing? Tell us", End::More, true).is_some() {
             self.click();
+            #[cfg(not(test))]
             platform::open_page(&charge::report::address(VERSION, &hidapi::HidApi::new().map(|api| charge::report::plugged(&api)).unwrap_or_default()));
         }
     }
@@ -405,7 +413,7 @@ impl App {
         }
     }
 
-    /// The icon in each style as it'd be now, and the picture on a message. With levels of its own as long as there are none.
+    /// The icon in each style as it'd be now. With levels of its own as long as there are none.
     fn icons(&mut self, ctx: &egui::Context, prefs: &Prefs) -> Vec<TextureHandle> {
         let mut kept = self.reader.kept.lock().unwrap().clone();
         for (kind, usual) in [(Device::Mouse, 74), (Device::Headset, 38)] {
@@ -421,9 +429,7 @@ impl App {
         if let Some((_, icons)) = settings.icons.as_ref().filter(|(was, _)| *was == what) {
             return icons.clone();
         }
-        let mut icons: Vec<_> = Style::ALL.map(|style| square(ctx, size, &ring::tray(size, &kept, &Prefs { style, ..prefs.clone() }))).into();
-        let size = (44.0 * ctx.pixels_per_point()).round() as usize;
-        icons.push(square(ctx, size, &ring::ring(size, Some(prefs.low_at), 0.06, 0.13, (prefs.amber, prefs.red))));
+        let icons: Vec<_> = Style::ALL.map(|style| square(ctx, size, &ring::tray(size, &kept, &Prefs { style, ..prefs.clone() }))).into();
         settings.icons = Some((what, icons.clone()));
         icons
     }
@@ -433,28 +439,23 @@ impl App {
     fn messages_page(&mut self, ui: &egui::Ui, room: Rect, prefs: &Prefs) {
         const HIGH: f32 = 116.0;
         let ctx = ui.ctx();
-        let icons = self.icons(ctx, prefs);
         let painter = ui.painter();
         let rect = Rect::from_min_size(pos2(room.left(), room.top() + TOP), vec2(room.width(), HIGH));
         coloured(painter, rect, 14.0, ORANGE);
         // What one looks like.
         let there = motion::turn(ctx, Id::unique("message"), prefs.low, motion::QUICK);
-        let note = Rect::from_min_size(rect.min + vec2(20.0, 20.0), vec2(320.0, HIGH - 40.0));
+        let note = Rect::from_min_size(rect.min + vec2(22.0, (HIGH - super::card::SIZE.y) / 2.0), super::card::SIZE);
         // It hops when it's tried.
         let hop = motion::run(ctx, Id::unique("hop"), 0.36).map_or(0.0, |gone| (std::f32::consts::PI * motion::ease(gone / 0.36)).sin());
         let note = note.translate(vec2(0.0, -motion::near(ctx, 6.0 * hop)));
-        painter.add(look::SHADOW.as_shape(note, round(12.0)));
-        painter.rect(note, round(12.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
-        let ink = 0.4 + 0.6 * there;
-        picture(painter, note.left_center() + vec2(38.0, 0.0), 44.0, &icons[Style::ALL.len()], ink);
-        let left = note.left_center() + vec2(74.0, 0.0);
-        write(painter, left - vec2(0.0, 10.0), &format!("Mouse at {}%", prefs.low_at), bold(14.5), 230.0, TEXT.gamma_multiply(ink));
-        write(painter, left + vec2(0.0, 10.5), "Time to charge it.", medium(13.0), 230.0, white(176).gamma_multiply(ink));
+        look::sheet(painter, note);
+        let told = Told { id: u32::MAX, kind: Device::Mouse, label: "Mouse".into(), percent: prefs.low_at, step: None, what: News::Low };
+        super::card::face(ctx, painter, note, &told, (prefs.amber, prefs.red), 1.0, 0.0, 0.4 + 0.6 * there);
         let wide = button_width(ui, "Try it", false);
         let button_at = Rect::from_min_size(pos2(rect.right() - 20.0 - wide, rect.center().y - 17.0), vec2(wide, 34.0));
         if button(ui, button_at, Id::unique("try"), "Try it", None, Kind::Main, true) {
             motion::begin(ctx, Id::unique("hop"));
-            reader::tell(&Told { label: "Mouse".into(), percent: prefs.low_at, step: None, what: News::Low }, prefs);
+            reader::show(&told, prefs, |told| Some(told.clone()));
         }
 
         let top = room.top() + TOP + HIGH + 12.0;
@@ -562,11 +563,16 @@ impl App {
     }
 
     pub(super) fn flip_along(&mut self) {
-        if platform::set_starts_with_windows(!self.along).is_err() {
-            self.problem = true;
-            self.say("Windows refused that".into(), true);
+        // A test leaves Windows as it is.
+        if cfg!(test) {
+            self.along ^= true;
+        } else {
+            if platform::set_starts_with_windows(!self.along).is_err() {
+                self.problem = true;
+                self.say("Windows refused that".into(), true);
+            }
+            self.along = platform::starts_with_windows();
         }
-        self.along = platform::starts_with_windows();
         self.click();
     }
 

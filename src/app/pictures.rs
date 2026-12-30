@@ -1,121 +1,13 @@
-//! Pictures of the popup without a window: the triangles a frame is made of, filled in by hand the way the graphics card does it.
+//! Pictures of the popup without a window.
 //!
 //! `CHARGE_PICTURES=<folder> cargo test pictures -- --ignored` puts one of each scene in that folder. Everything in them is made up.
 
-
 use super::*;
-use eframe::{
-    egui::{ClippedPrimitive, ImageData, Mesh, TextureId, epaint::Primitive, epaint::textures::TexturesDelta},
-    epaint::ClippedShape,
-};
+pub use popup::paper::Paper;
 
-/// What the last frame drew, and the pictures and letters it was drawn with.
-#[derive(Default)]
-pub struct Paper {
-    textures: std::collections::HashMap<TextureId, ([usize; 2], Vec<Color32>)>,
-    pub shapes: Vec<ClippedShape>,
-}
-
-impl Paper {
-    pub fn take(&mut self, mut delta: TexturesDelta, shapes: Vec<ClippedShape>) {
-        for (id, changes) in delta.set.drain() {
-            for change in changes {
-                let ImageData::Color(image) = change.image;
-                let Some([left, top]) = change.pos else {
-                    self.textures.insert(id, (image.resolution(), image.pixels().to_vec()));
-                    continue;
-                };
-                let (size, dots) = self.textures.get_mut(&id).expect("a part of a texture that isn't there");
-                for (y, line) in image.pixels().chunks_exact(image.resolution()[0]).enumerate() {
-                    let start = (top + y) * size[0] + left;
-                    dots[start..start + line.len()].copy_from_slice(line);
-                }
-            }
-        }
-        for id in delta.free.drain() {
-            self.textures.remove(&id);
-        }
-        self.shapes = shapes;
-    }
-
-    /// This many points of the frame from the top left, `scale` dots to a point, on a plain colour.
-    pub fn draw(&self, ctx: &egui::Context, size: Vec2, scale: f32, back: Color32) -> image::RgbaImage {
-        let wide = (size * scale).round();
-        let mut out = Sheet { wide: wide.x as usize, high: wide.y as usize, dots: vec![floats(back); wide.x as usize * wide.y as usize] };
-        for ClippedPrimitive { clip_rect, primitive } in ctx.tessellate(self.shapes.clone(), scale) {
-            let Primitive::Mesh(mesh) = primitive else { continue };
-            let clip = Rect::from_min_max((clip_rect.min.to_vec2() * scale).round().to_pos2(), (clip_rect.max.to_vec2() * scale).round().to_pos2());
-            out.fill(&mesh, clip, scale, &self.textures[&mesh.texture_id]);
-        }
-        image::RgbaImage::from_fn(out.wide as u32, out.high as u32, |x, y| image::Rgba(out.dots[y as usize * out.wide + x as usize].map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)))
-    }
-}
-
-fn floats(colour: Color32) -> [f32; 4] {
-    colour.to_array().map(|c| f32::from(c) / 255.0)
-}
-
-struct Sheet {
-    wide: usize,
-    high: usize,
-    dots: Vec<[f32; 4]>,
-}
-
-impl Sheet {
-    fn fill(&mut self, mesh: &Mesh, clip: Rect, scale: f32, texture: &([usize; 2], Vec<Color32>)) {
-        let clip = clip.intersect(Rect::from_min_size(Pos2::ZERO, vec2(self.wide as f32, self.high as f32)));
-        for three in mesh.indices.chunks_exact(3) {
-            let mut corners = [0, 1, 2].map(|i| &mesh.vertices[three[i] as usize]);
-            let mut at = corners.map(|corner| corner.pos * scale);
-            let cross = |a: Pos2, b: Pos2, p: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-            let mut area = cross(at[0], at[1], at[2]);
-            if area == 0.0 {
-                continue;
-            }
-            if area < 0.0 {
-                corners.swap(1, 2);
-                at.swap(1, 2);
-                area = -area;
-            }
-            let colours = corners.map(|corner| floats(corner.color));
-            let around = Rect::from_points(&at).intersect(clip);
-            if !around.is_positive() {
-                continue;
-            }
-            for y in around.top().floor() as usize..(around.bottom().ceil() as usize).min(self.high) {
-                for x in around.left().floor() as usize..(around.right().ceil() as usize).min(self.wide) {
-                    let middle = pos2(x as f32 + 0.5, y as f32 + 0.5);
-                    if !clip.contains(middle) {
-                        continue;
-                    }
-                    // How much each corner counts. A dot right on the edge of two triangles belongs to only one of them.
-                    let part = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
-                        let (way, much) = (at[b] - at[a], cross(at[a], at[b], middle));
-                        let mine = way.y < 0.0 || (way.y == 0.0 && way.x > 0.0);
-                        if much > 0.0 || (much == 0.0 && mine) { much / area } else { -1.0 }
-                    });
-                    if part.iter().any(|part| *part < 0.0) {
-                        continue;
-                    }
-                    let mix = |of: [f32; 3]| of[0] * part[0] + of[1] * part[1] + of[2] * part[2];
-                    let dot = looked_up(texture, mix(corners.map(|c| c.uv.x)), mix(corners.map(|c| c.uv.y)));
-                    let ink: [f32; 4] = std::array::from_fn(|i| dot[i] * mix([colours[0][i], colours[1][i], colours[2][i]]));
-                    let under = &mut self.dots[y * self.wide + x];
-                    *under = std::array::from_fn(|i| ink[i] + under[i] * (1.0 - ink[3]));
-                }
-            }
-        }
-    }
-}
-
-/// Between the four nearest dots of a texture.
-fn looked_up((size, dots): &([usize; 2], Vec<Color32>), u: f32, v: f32) -> [f32; 4] {
-    let (x, y) = (u * size[0] as f32 - 0.5, v * size[1] as f32 - 0.5);
-    let dot = |x: f32, y: f32| floats(dots[(y.max(0.0) as usize).min(size[1] - 1) * size[0] + (x.max(0.0) as usize).min(size[0] - 1)]);
-    let (left, top) = (x.floor(), y.floor());
-    let (right, down) = (x - left, y - top);
-    let four = [(dot(left, top), (1.0 - right) * (1.0 - down)), (dot(left + 1.0, top), right * (1.0 - down)), (dot(left, top + 1.0), (1.0 - right) * down), (dot(left + 1.0, top + 1.0), right * down)];
-    std::array::from_fn(|i| four.iter().map(|(dot, part)| dot[i] * part).sum())
+fn picture(paper: &Paper, ctx: &egui::Context, size: Vec2, scale: f32) -> image::RgbaImage {
+    let (wide, high, dots) = paper.draw(ctx, size, scale, WALL);
+    image::RgbaImage::from_raw(wide as u32, high as u32, dots.into_flattened()).unwrap()
 }
 
 const WALL: Color32 = Color32::from_rgb(0x3A, 0x55, 0x5E);
@@ -128,7 +20,7 @@ fn pictures() {
     use settings::Section;
     use tests::{Screen, level};
     let folder = std::path::PathBuf::from(std::env::var_os("CHARGE_PICTURES").expect("CHARGE_PICTURES says where they go"));
-    let save = |name: &str, s: &Screen| s.paper.draw(&s.ctx, s.size(), 2.0, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    let save = |name: &str, s: &Screen| picture(&s.paper, &s.ctx, s.size(), 2.0).save(folder.join(format!("{name}.png"))).unwrap();
     let new = || Screen::sized(level(72), level(38), 2.0);
     let mut s = new();
     s.open(false);
@@ -243,4 +135,79 @@ fn pictures() {
         save(&format!("{name} changed"), &s);
         });
     });
+}
+
+/// Ways a low battery could be told, on a made-up desktop. `CHARGE_PICTURES=<folder> cargo test looks_of_a_card -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn looks_of_a_card() {
+    use charge::keep::{News, Told};
+    let folder = std::path::PathBuf::from(std::env::var_os("CHARGE_PICTURES").expect("CHARGE_PICTURES says where they go"));
+    let size = vec2(560.0, 330.0);
+    let bar = 48.0;
+    let turns = ring::USUAL;
+    let low = |kind: Device, label: &str, percent| Told { id: 1, kind, label: label.into(), percent, step: None, what: News::Low };
+    for (name, look) in [("a", 0), ("a pointed", 1), ("a headset", 2), ("a full", 3), ("b", 4), ("c", 5)] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.0);
+        look::style(&ctx);
+        let mut paper = Paper::default();
+        for i in 0..90 {
+            let point = if look == 1 { pos2(480.0, 235.0) } else { pos2(20.0, 20.0) };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(f64::from(i) / 60.0), events: vec![egui::Event::PointerMoved(point)], ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let painter = ui.painter().clone();
+                let whole = Rect::from_min_size(Pos2::ZERO, size);
+                let mut wall = egui::Mesh::default();
+                for (at, ink) in [(whole.left_top(), (0x2B, 0x3A, 0x55)), (whole.right_top(), (0x4A, 0x4E, 0x78)), (whole.right_bottom(), (0x8A, 0x6A, 0x7E)), (whole.left_bottom(), (0x3A, 0x55, 0x6E))] {
+                    wall.colored_vertex(at, Color32::from_rgb(ink.0, ink.1, ink.2));
+                }
+                wall.add_triangle(0, 1, 2);
+                wall.add_triangle(0, 2, 3);
+                painter.add(wall);
+                let bottom = size.y - bar;
+                painter.rect_filled(Rect::from_min_max(pos2(0.0, bottom), size.to_pos2()), 0.0, Color32::from_black_alpha(120));
+                painter.text(pos2(size.x - 16.0, bottom + 16.0), Align2::RIGHT_CENTER, "18:05", medium(12.5), TEXT);
+                painter.text(pos2(size.x - 16.0, bottom + 33.0), Align2::RIGHT_CENTER, "30/12/2026", medium(12.5), TEXT);
+                let icon = pos2(size.x - 116.0, bottom + bar / 2.0);
+                paint::circle(&painter, icon, 7.0, 2.6, white(80));
+                paint::line(&painter, &paint::arc(icon, 7.0, 0.0, 0.18), false, 2.6, RED);
+                match look {
+                    0..=3 => {
+                        let sheet = Rect::from_min_size(pos2(size.x - 288.0 - 14.0, bottom - 72.0 - 14.0), vec2(288.0, 72.0));
+                        let mut told = match look {
+                            2 => low(Device::Headset, "Headset", 15),
+                            _ => low(Device::Mouse, "Mouse", 18),
+                        };
+                        if look == 3 {
+                            (told.percent, told.what) = (100, News::Full);
+                        }
+                        card::draw(ui, sheet, &told, turns, 1.0);
+                    }
+                    4 => {
+                        let sheet = Rect::from_min_size(pos2(size.x - 156.0 - 14.0, bottom - 172.0 - 14.0), vec2(156.0, 172.0));
+                        look::sheet(&painter, sheet);
+                        let mut known = charge::keep::Known::default();
+                        known.hear(charge::Reading::Level { percent: 18, charging: false }, 1000, &Prefs::default());
+                        let mut face = known.face(Device::Mouse, "Mouse", "");
+                        face.awake = true;
+                        dial(ui, (1, Device::Mouse), &face, sheet.center_top() + vec2(0.0, 58.5), 1.0, turns);
+                        painter.text(sheet.center_top() + vec2(0.0, 145.0), Align2::CENTER_CENTER, "Time to charge it", medium(12.5), QUIET);
+                    }
+                    _ => {
+                        let sheet = Rect::from_min_size(pos2(size.x - 288.0 - 14.0, bottom - 84.0 - 14.0), vec2(288.0, 84.0));
+                        look::sheet(&painter, sheet);
+                        drawn(&painter, Device::Mouse, sheet.min + vec2(28.0, 28.0), 0.8, TEXT);
+                        painter.text(sheet.min + vec2(48.0, 28.0), Align2::LEFT_CENTER, "Charge your mouse", bold(14.5), TEXT);
+                        painter.text(sheet.right_top() + vec2(-18.0, 28.0), Align2::RIGHT_CENTER, "18%", bold(14.5), RED);
+                        let track = Rect::from_min_size(sheet.min + vec2(18.0, 54.0), vec2(252.0, 10.0));
+                        painter.rect_filled(track, 5.0, white(28));
+                        painter.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.18, 10.0)), 5.0, RED);
+                    }
+                }
+            });
+            paper.take(out.textures_delta, out.shapes);
+        }
+        picture(&paper, &ctx, size, 2.0).save(folder.join(format!("{name}.png"))).unwrap();
+    }
 }

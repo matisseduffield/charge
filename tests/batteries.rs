@@ -1,6 +1,6 @@
 //! What the devices say, played back by something made up, and what's made of it.
 
-use charge::{Device, Reading, headset, keep::{Item, Known, News, Kept, Number}, line::Line, logitech::{self, Fault}, prefs::{Follow, Prefs, Style}, ring};
+use charge::{Device, Reading, headset, keep::{Item, Known, News, Kept, Number, Told}, line::Line, logitech::{self, Fault}, prefs::{Follow, Prefs, Style}, ring};
 use std::{collections::VecDeque, time::Duration};
 
 /// Answers each question through a function; other programs' traffic comes first.
@@ -462,4 +462,23 @@ fn a_mouse_that_is_busy_is_asked_again() {
     assert_eq!(logitech::battery(&mut once, 1), Ok(level(72)));
     // Still busy: it's there, and didn't say.
     assert_eq!(logitech::battery(&mut Pretend::new(|q: &[u8]| vec![busy(q)]), 1), Err(Fault::Silent));
+}
+
+#[test]
+fn a_message_that_had_to_wait_says_how_it_is_by_then() {
+    let mut kept = Kept::default();
+    kept.devices.push(Item { id: 7, ..Item::new(Device::Mouse, "", "", Known::default()) });
+    let prefs = Prefs { full: true, ..Default::default() };
+    let told = Told { id: 7, kind: Device::Mouse, label: "Mouse".into(), percent: 15, step: None, what: News::Low };
+    let full = Told { percent: 100, what: News::Full, ..told.clone() };
+    let mut after = |reading, told: &Told| {
+        kept.devices[0].known.hear(reading, 1000, &prefs);
+        kept.still(told, &prefs).map(|told| told.percent)
+    };
+    let cable = |percent| Reading::Level { percent, charging: true };
+    assert_eq!([Reading::Level { percent: 15, charging: false }, Reading::Level { percent: 11, charging: false }, Reading::Level { percent: 90, charging: false }, cable(11), Reading::Filling].map(|now| after(now, &told)), [Some(15), Some(11), None, None, None]);
+    assert_eq!([Reading::Away, Reading::Missing].map(|now| after(now, &told)), [Some(15); 2], "it's as it was");
+    assert_eq!([cable(100), Reading::Level { percent: 100, charging: false }].map(|now| after(now, &full)), [Some(100), None]);
+    let off = Prefs { low: false, full: false, ..Default::default() };
+    assert_eq!([kept.still(&told, &off), kept.still(&full, &off)], [None, None], "nobody wants it any more");
 }
