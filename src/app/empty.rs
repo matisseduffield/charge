@@ -16,7 +16,7 @@ pub(super) fn nothing(ui: &egui::Ui, top: Pos2, apart: f32) {
     for (kind, id, side) in [(Device::Mouse, u32::MAX, -1.0), (Device::Headset, u32::MAX - 1, 1.0)] {
         let label = kind.name().to_owned();
         let face = Face { ring: None, number: Number::Word(kind.name()), bolt: false, awake: false, line: "Not found".into() };
-        ring_of(ui, &Shown { id, kind, label, face, more: None, beside: None }, top + vec2(side * apart, 0.0), 1.0, (1, 0));
+        ring_of(ui, &Shown { id, kind, label, face, more: None, beside: None }, top + vec2(side * apart, 0.0), 1.0, (1, 0), false);
     }
 }
 

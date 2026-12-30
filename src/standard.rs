@@ -28,6 +28,8 @@ pub fn read(api: &HidApi, wanted: &dyn Fn(Device) -> bool, known: &dyn Fn(u16, u
             Device::Mouse
         } else if has(id, 0x0B, 5) {
             Device::Headset
+        } else if has(id, 1, 4) || has(id, 1, 5) {
+            Device::Controller
         } else {
             continue;
         };

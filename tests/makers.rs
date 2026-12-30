@@ -467,7 +467,7 @@ fn bluetooth_devices() {
         node(r"BTHENUM\Dev_222222222222\1", "Boom", Some(80), Some(true), Some(0x240414)),
         node(r"BTHENUM\Dev_333333333333\1", "Quiet ones", None, Some(true), Some(0x240418)),
     ];
-    let found = bluetooth::gather(&nodes, |at| at == "AABBCCDDEEFF", |at| at == "111111111111");
+    let found = bluetooth::gather(&nodes, |at| at == "AABBCCDDEEFF", |at| at == "111111111111", |_| false);
     let mut short: Vec<_> = found.iter().map(|f| (f.name.as_str(), f.kind, f.reading, f.link)).collect();
     short.sort_by_key(|f| f.0);
     assert_eq!(short, [("MX Anywhere 3", Device::Mouse, Reading::Away, Link::Bluetooth), ("WH-1000XM5", Device::Headset, full(70), Link::Bluetooth)]);

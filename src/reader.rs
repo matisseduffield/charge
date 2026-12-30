@@ -2,7 +2,7 @@
 //! well, since the window sleeps while it's closed.
 
 use charge::{
-    Device,
+    Device, Step,
     find::{Found, Memory},
     keep::{Kept, News, Told},
     prefs::Prefs,
@@ -131,6 +131,11 @@ impl Reader {
         self.asked.store(clock(), Relaxed);
     }
 
+    /// How many seconds the clock on the wall is ahead.
+    pub fn east(&self) -> i64 {
+        charge::windows::east()
+    }
+
     pub fn asked(&self) -> Option<u64> {
         Some(self.asked.load(Relaxed)).filter(|at| *at > 0)
     }
@@ -143,7 +148,7 @@ impl Reader {
     /// Something else was chosen in the settings, maybe for a certain device.
     pub fn choose_for(&self, change: impl FnOnce(&mut Kept, &mut Prefs)) -> Result<(), String> {
         read_late(&self.prefs, &self.unread, &self.file);
-        let asked = |kept: &Kept, prefs: &Prefs| (prefs.mouse, prefs.headset, prefs.every, kept.devices.iter().filter(|item| item.hidden).map(|item| item.id).collect::<Vec<_>>());
+        let asked = |kept: &Kept, prefs: &Prefs| (prefs.mouse, prefs.headset, prefs.controller, prefs.every, kept.devices.iter().filter(|item| item.hidden).map(|item| item.id).collect::<Vec<_>>());
         let (before, now, chosen) = {
             // Always in this order, or two could wait for each other.
             let mut kept = self.kept.lock().unwrap();
@@ -262,11 +267,16 @@ pub fn play(which: Sound, prefs: &Prefs) {
 }
 
 pub fn tell(told: &Told, prefs: &Prefs) {
-    let Told { label, percent, what } = told;
+    let Told { label, percent, step, what } = told;
     let percent = *percent;
     let picture = Picture { size: 64, dots: ring::ring(64, Some(percent), 0.06, 0.13, (prefs.amber, prefs.red)) };
     let text = if *what == News::Low { "Time to charge it." } else { "It can come off the cable." };
-    platform::notify(picture, format!("{label} at {percent}%"), text.into());
+    let title = match step {
+        Some(Step::Empty) => format!("{label} is nearly empty"),
+        Some(step) => format!("{label} battery is {}", step.word().to_lowercase()),
+        None => format!("{label} at {percent}%"),
+    };
+    platform::notify(picture, title, text.into());
     if platform::may_disturb() {
         play(if *what == News::Low { Sound::Low } else { Sound::Full }, prefs);
     }
@@ -302,7 +312,7 @@ fn read(prefs: &Prefs, _: &Kept, _: &mut Memory) -> Vec<Found> {
         let word = word.trim_end_matches('*');
         let parts: Vec<&str> = word.split('/').collect();
         let (kind, name, level) = match parts[..] {
-            [kind, name, level] => (if kind == "mouse" { Device::Mouse } else { Device::Headset }, name.replace('_', " "), level),
+            [kind, name, level] => (match kind { "mouse" => Device::Mouse, "controller" => Device::Controller, _ => Device::Headset }, name.replace('_', " "), level),
             _ if at == 0 => (Device::Mouse, "G Pro X Superlight".into(), word),
             _ => (Device::Headset, "Cloud Alpha Wireless".into(), word),
         };
@@ -311,10 +321,15 @@ fn read(prefs: &Prefs, _: &Kept, _: &mut Memory) -> Vec<Found> {
             "busy" => Reading::Busy,
             "filling" => Reading::Filling,
             "missing" => continue,
+            "on" => Reading::On,
+            "empty" => Reading::Rough { step: Step::Empty, charging: false },
+            "low" => Reading::Rough { step: Step::Low, charging: false },
+            "medium" => Reading::Rough { step: Step::Medium, charging: false },
+            "full" => Reading::Rough { step: Step::Full, charging: false },
             level => Reading::Level { percent: level.trim_end_matches('+').parse().unwrap_or(0), charging: level.ends_with('+') },
         };
         if prefs.shows(kind) {
-            found.push(Found { via: format!("{}/{at}", if kind == Device::Mouse { "046D" } else { "03F0" }), kind, name, link: Link::Radio, sure: true, reading });
+            found.push(Found { via: format!("{}/{at}", match kind { Device::Mouse => "046D", Device::Headset => "03F0", Device::Controller => "045E" }), kind, name, link: Link::Radio, sure: true, reading });
         }
     }
     found

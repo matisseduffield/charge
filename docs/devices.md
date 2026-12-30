@@ -1,4 +1,4 @@
-# Mice and headsets
+# Mice, headsets and controllers
 
 <!-- Made by `cargo run --example devices`. -->
 
@@ -15,6 +15,12 @@ but nobody has told us yet that it does. If you have one, [say how it goes](http
 - Corsair mice and headsets with a Slipstream receiver, the same way.
 
 ## By name
+
+**Controllers:** Xbox and all others that Windows takes for one, and DualSense, DualSense Edge, DualShock 4, Joy-Con (L), Joy-Con (R), Switch Pro Controller.
+
+- With Xbox's own receiver or another maker's, Windows only knows four levels: full, medium, low and empty. The same goes for the Switch ones.
+- By Bluetooth a newer Xbox controller says it to the percent. A PlayStation or Switch one tells its level there once Steam or a game uses it.
+- Razer's always say they're nearly empty, so theirs isn't shown. Steam's own controllers can't be asked yet.
 
 **ASUS, headsets:** Delta II, Pelta.
 

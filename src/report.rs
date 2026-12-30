@@ -24,7 +24,8 @@ pub fn choose(all: &[Numbers]) -> Vec<String> {
         let keyboard = has(*device, &|path| path == (1, 6));
         let own = has(*device, &|path| path.0 >= 0xFF00);
         // A receiver may have both. A keyboard alone isn't what this is about, nor is what has no path of its own to ask on.
-        mouse || own && !keyboard
+        let controller = has(*device, &|path| matches!(path, (1, 4 | 5)));
+        mouse || controller || own && !keyboard
     };
     devices
         .into_iter()

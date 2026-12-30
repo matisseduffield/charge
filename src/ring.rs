@@ -96,7 +96,7 @@ fn battery(size: usize, percent: Option<u8>, turns: (u8, u8)) -> Vec<u8> {
 pub fn tray(size: usize, kept: &Kept, prefs: &Prefs) -> Vec<u8> {
     let turns = (prefs.amber, prefs.red);
     let shown = kept.shown(prefs);
-    let [mice, headsets] = Device::ALL.map(|kind| Kept::of(&shown, kind));
+    let [mice, headsets, _] = Device::ALL.map(|kind| Kept::of(&shown, kind));
     match prefs.style {
         Style::Battery => battery(size, kept.level(prefs), turns),
         Style::Both if !mice.is_empty() && !headsets.is_empty() => {

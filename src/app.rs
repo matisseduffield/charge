@@ -16,6 +16,7 @@ use std::{
 mod empty;
 mod parts;
 mod settings;
+mod week;
 #[cfg(test)]
 mod pictures;
 #[cfg(test)]
@@ -29,6 +30,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Page {
     Rings,
     Menu,
+    /// The last days of the one with this number.
+    Week(u32),
     /// What the new version brings.
     News,
 }
@@ -38,6 +41,7 @@ pub fn window_size(page: Page) -> Vec2 {
     let height = match page {
         Page::Rings => 164.0,
         Page::Menu => 2.0 * MARGIN + 3.0 * ROW,
+        Page::Week(_) => week::HIGH,
         Page::News => notice::PAGE,
     };
     vec2(WIDTH, height) + Vec2::splat(2.0 * ROOM)
@@ -179,7 +183,7 @@ impl App {
             self.had_focus = true;
             platform::has_focus();
         }
-        let back = escape && self.page == Page::News;
+        let back = escape && matches!(self.page, Page::News | Page::Week(_));
         if back {
             self.page = Page::Rings;
         }
@@ -214,6 +218,7 @@ impl App {
                     }
                 }
                 Page::Menu => self.menu(ui, sheet),
+                Page::Week(id) => self.week(ui, sheet, id),
                 Page::News => {
                     let logo = settings::logo(ui.ctx());
                     if !notice::page(ui, sheet, &self.updates, NAME, |painter, at, big| settings::picture(painter, at, big, &logo, 1.0)) {
@@ -262,13 +267,21 @@ impl App {
         let prefs = self.reader.prefs.lock().unwrap().clone();
         let (large, lines) = shown(&self.reader.kept.lock().unwrap(), &prefs);
         let turns = (prefs.amber, prefs.red);
+        let mut pressed = None;
         for (at, one) in large.iter().enumerate() {
             let open = if seen { filled(ui.ctx(), at, large.len()) } else { 0.0 };
             let side = if large.len() == 1 { 0.0 } else { [-69.5, 69.5][at] };
-            ring_of(ui, one, sheet.center_top() + vec2(side, 0.0), open, turns);
+            if ring_of(ui, one, sheet.center_top() + vec2(side, 0.0), open, turns, true) {
+                pressed = Some(one.id);
+            }
         }
         for (at, one) in lines.iter().enumerate() {
-            line_of(ui, one, Rect::from_min_size(sheet.min + vec2(MARGIN, 164.0 + at as f32 * BELOW), vec2(WIDTH - 2.0 * MARGIN, BELOW - 4.0)), turns);
+            if line_of(ui, one, Rect::from_min_size(sheet.min + vec2(MARGIN, 164.0 + at as f32 * BELOW), vec2(WIDTH - 2.0 * MARGIN, BELOW - 4.0)), turns) {
+                pressed = Some(one.id);
+            }
+        }
+        if let Some(id) = pressed {
+            self.show_week(id);
         }
     }
 
@@ -375,7 +388,7 @@ fn shown(kept: &Kept, prefs: &Prefs) -> (Vec<Shown>, Vec<Shown>) {
                 face.line.clone_from(&label);
             }
         }
-        if prefs.time_left && let Some(hours) = item.known.hours() {
+        if prefs.time_left && let Some(hours) = item.hours() {
             if line {
                 beside = Some(if hours == 0 { "Under 1 h".into() } else { format!("{hours} h left") });
             } else if let Some(more) = &mut more {
@@ -442,7 +455,7 @@ fn dial(ui: &egui::Ui, (id, kind): (u32, Device), face: &Face, centre: Pos2, ope
     let text = match face.number {
         // It counts along with the ring.
         Number::Percent(p) => format!("{}%", if (full * 100.0 - f32::from(p)).abs() < 0.5 { p } else { (full * 100.0).round() as u8 }),
-        Number::Word(word) => word.into(),
+        Number::Word(word) | Number::Step(word) => word.into(),
         Number::None => String::new(),
     };
     let galley = painter.layout_no_wrap(text, bold(19.0), if matches!(face.number, Number::Word(_)) { QUIET } else { TEXT });
@@ -461,28 +474,39 @@ fn drawn(painter: &Painter, kind: Device, at: Pos2, size: f32, ink: Color32) {
     match kind {
         Device::Mouse => mouse(painter, at, size, ink),
         Device::Headset => headset(painter, at, size, ink),
+        // Its drawing is 0.57 of what the others are measured in.
+        Device::Controller => parts::draw(painter, at, Icon::Controller, 16.0 / 0.57 * size, 0.57 * 2.0 * size.max(0.85) / size, ink),
     }
 }
 
 /// A device: its ring, how full it is, and its name, or more while it's pointed at. `top` is the middle
-/// of its column.
-fn ring_of(ui: &egui::Ui, one: &Shown, top: Pos2, open: f32, turns: (u8, u8)) {
-    dial(ui, (one.id, one.kind), &one.face, top + vec2(0.0, 58.5), open, turns);
+/// of its column. True if it was pressed, if that `leads` anywhere.
+fn ring_of(ui: &egui::Ui, one: &Shown, top: Pos2, open: f32, turns: (u8, u8), leads: bool) -> bool {
     let column = Rect::from_min_size(top - vec2(69.5, 0.0), vec2(139.0, 164.0));
-    let (words, ink) = named(ui, one, column);
+    let (words, ink, answer) = named(ui, one, column, leads);
+    if leads {
+        let place = column.shrink2(vec2(2.0, MARGIN));
+        parts::glow(ui.painter(), place, 13.0, 13, parts::near(ui.ctx(), &answer));
+        parts::focused(ui.painter(), place, 13.0, &answer);
+    }
+    dial(ui, (one.id, one.kind), &one.face, top + vec2(0.0, 58.5), open, turns);
     let (at, room) = (pos2(top.x, top.y + 141.0), column.width() - 6.0);
     if ui.painter().layout_no_wrap(words.to_owned(), medium(12.5), ink).size().x <= room {
         ui.painter().text(at, Align2::CENTER_CENTER, words, medium(12.5), ink);
     } else {
         parts::write_mid(ui.painter(), at, words, medium(12.5), room, ink);
     }
+    answer.clicked()
 }
 
-/// One that isn't among the two large ones.
-fn line_of(ui: &egui::Ui, one: &Shown, rect: Rect, turns: (u8, u8)) {
+/// One that isn't among the two large ones. True if it was pressed.
+fn line_of(ui: &egui::Ui, one: &Shown, rect: Rect, turns: (u8, u8)) -> bool {
     let (ctx, painter, face) = (ui.ctx(), ui.painter(), &one.face);
     let key = |what: &'static str| Id::unique((what, one.id));
     painter.rect_filled(rect, 10.0, white(10));
+    let (words, ink, answer) = named(ui, one, rect, true);
+    parts::glow(painter, rect, 10.0, 13, parts::near(ctx, &answer));
+    parts::focused(painter, rect, 10.0, &answer);
     let awake = motion::turn(ctx, key("awake"), face.awake, motion::QUICK);
     drawn(painter, one.kind, rect.left_center() + vec2(20.0, 0.0), 0.72, TEXT.gamma_multiply(0.42 + 0.58 * awake));
     let mut right = rect.right() - 14.0;
@@ -495,6 +519,7 @@ fn line_of(ui: &egui::Ui, one: &Shown, rect: Rect, turns: (u8, u8)) {
     let mut beside = one.beside.as_deref();
     match face.number {
         Number::Percent(p) => put(format!("{p}%"), bold(13.5), colour(ctx, one.id, p, turns).gamma_multiply(0.6 + 0.4 * awake)),
+        Number::Step(step) => put(step.into(), bold(13.5), colour(ctx, one.id, face.ring.unwrap_or(100), turns).gamma_multiply(0.6 + 0.4 * awake)),
         Number::Word(word) => {
             // Such as "In use by G HUB", so that it isn't taken for the one that Windows plays through.
             let whose = beside.take().filter(|beside| beside.starts_with("By ")).map(|by| format!(" b{}", &by[1..])).unwrap_or_default();
@@ -509,29 +534,30 @@ fn line_of(ui: &egui::Ui, one: &Shown, rect: Rect, turns: (u8, u8)) {
         bolt(painter, pos2(right - 2.0, rect.center().y), 0.72, GREEN);
         right -= 14.0;
     }
-    let (words, ink) = named(ui, one, rect);
     let ink = if words == one.label { TEXT.gamma_multiply(f32::from(ink.a()) / 255.0) } else { ink };
     let left = rect.left() + 38.0;
     parts::write(painter, pos2(left, rect.center().y), words, medium(13.0), right - left, ink);
+    answer.clicked()
 }
 
-/// What's said about it, which is more while it's pointed at, and the ink for that.
-fn named<'a>(ui: &egui::Ui, one: &'a Shown, place: Rect) -> (&'a str, Color32) {
+/// What's said about it, which is more while it's pointed at, the ink for that, and what was done with it.
+fn named<'a>(ui: &egui::Ui, one: &'a Shown, place: Rect, leads: bool) -> (&'a str, Color32, egui::Response) {
     let Shown { id, label, face, more, .. } = one;
-    let answer = ui.interact(place, Id::unique(("column", *id)), Sense::hover());
+    let answer = ui.interact(place, Id::unique(("column", *id)), if leads { Sense::click() } else { Sense::hover() });
     // One goes before the other comes, so they never cross.
     let turned = motion::turn(ui.ctx(), Id::unique(("more", *id)), more.is_some() && answer.hovered(), motion::QUICK);
     let words = more.as_deref().filter(|_| turned > 0.5).unwrap_or(&face.line);
     // For screen readers, which can't see a ring.
     let said = match face.number {
         Number::Percent(p) => format!("{label} {p}%{}", if face.bolt { ", charging" } else { "" }),
+        Number::Step(step) => format!("{label}: {step}{}", if face.bolt { ", charging" } else { "" }),
         Number::Word(word) if face.line == *label => format!("{label}: {word}"),
         Number::Word(word) => format!("{label}: {word} {}", face.line),
         Number::None => format!("{label}: {}", face.line),
     };
     let said = more.as_ref().map_or(said.clone(), |more| format!("{said}, {more}"));
-    answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
-    (words, QUIET.gamma_multiply((2.0 * turned - 1.0).abs()))
+    answer.widget_info(|| egui::WidgetInfo::labeled(if leads { egui::Role::Button } else { egui::Role::Label }, true, &said));
+    (words, QUIET.gamma_multiply((2.0 * turned - 1.0).abs()), answer)
 }
 
 fn mouse(painter: &Painter, at: Pos2, size: f32, ink: Color32) {

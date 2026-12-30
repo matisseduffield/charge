@@ -1,6 +1,6 @@
 # Notes on Charge
 
-How full your mice and headsets are: a tiny ring on the Windows taskbar, and a bigger one for each when you click it. One program,
+How full your mice, headsets and game controllers are: a tiny ring on the Windows taskbar, and a bigger one for each when you click it. One program,
 no installer, and online only to look for new versions if that's switched on. Written in Rust.
 
 - **Click** the icon for the popup. **Right-click** for Settings, Start with Windows and Quit.
@@ -11,6 +11,10 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - A sleeping mouse keeps its last level. A headset that's off is a ring of dots that says Off.
 - With three or more, two have a large ring: the mouse in use and the headphones that Windows plays through. The rest stand on lines below, nine in all.
   One of a kind is called Mouse or Headset, several go by their names.
+- A controller has a line below the two rings, or the second ring if there's no headset or no mouse. Off, the last one stays there and says Off. One on a
+  cable without a battery never comes up.
+- Press one for its last seven days, from midnight to midnight, today on the right. The arrow or Escape goes back. One point an hour is kept, in `charge.json`,
+  and nothing older than a week.
 - Without any, the popup has two empty rings and a button to look again. One that's gone says Unplugged, but only if nothing else of its kind is
   there. After two months it's forgotten.
 - The Cloud Alpha doesn't tell its level while it charges, so then there's only a bolt.
@@ -36,6 +40,10 @@ out, and tested with made-up answers.
   USB standard.
 - A model is only asked if its number is on a list, and only what's written down about it. `tests/questions.txt` has the first thing that's sent to each
   family, and a test fails if anything else goes out. Those that would have to be switched over first are left out.
+- `src/controller.rs` has the controllers. PlayStation and Switch ones are only listened to for a moment; by Bluetooth they leave the battery out until Steam or a game
+  has switched them over, which Charge doesn't do, so until then it says On. For those that Windows takes for an Xbox controller it's what XInput says, in four steps, and
+  nothing for Razer's, which always say they're nearly empty. If Bluetooth has the same one to the percent, that counts. A made-up controller, such as one of ViGEm's, is left out.
+- `src/week.rs` keeps the last seven days.
 - `src/using.rs` finds out which are in use, and only looks if there are several of a kind. For headphones that's Windows' own output, or whatever else is
   being played on if that belongs to no headset, as with Sonar. For a mouse, Windows says which one moved while it's on its way to the icon: only which, not
   where to, and it stops listening after the first. If neither can be told it stays as it was, and a headset that's off makes room for one that's on.
@@ -48,6 +56,7 @@ They're only asked questions; nothing in them is changed. If nothing's found or 
 Whose work it's built on: [HeadsetControl](https://github.com/Sapd/HeadsetControl), [Solaar](https://github.com/pwr-Solaar/Solaar),
 [openrazer](https://github.com/openrazer/openrazer), [rivalcfg](https://github.com/flozz/rivalcfg), [ckb-next](https://github.com/ckb-next/ckb-next),
 [g-helper](https://github.com/seerge/g-helper), [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor), OpenMouse,
+Linux's drivers for PlayStation and Switch controllers,
 [mow](https://github.com/korkje/mow), and santeri3700's notes on the Pulsefire Dart. They found out how these devices answer. No code of theirs is in Charge; the list of
 Razer's mice is from [razer-battery-report](https://github.com/xzeldon/razer-battery-report) (MIT).
 
@@ -75,7 +84,7 @@ Pictures of every page, without a window: `CHARGE_PICTURES=<folder> cargo test p
 
 Made-up devices for pictures: `cargo build --features pretend`. It calls itself ChargePretend, so it runs beside the real one with files of its own
 (`CHARGEPRETEND_DIR` puts them somewhere else), and `--quit` only ends itself. Set `CHARGE_PRETEND` to two of a level such as `72`, `64+` (charging),
-`filling`, `away`, `busy` or `missing`, or to any number of `mouse/MX_Master_3S/72` and `headset/Arctis_7/38+`. A star at the end, as in `headset/Arctis_7/38*`, is for the one
+`filling`, `away`, `busy` or `missing`, or to any number of `mouse/MX_Master_3S/72`, `headset/Arctis_7/38+` and `controller/DualSense/65`. A controller can also be `on`, `empty`, `low`, `medium` or `full`. A star at the end, as in `headset/Arctis_7/38*`, is for the one
 that Windows plays through.
 
 If the gnu toolchain finds no matching linker, LLVM-MinGW works when it's told outright:

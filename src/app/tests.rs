@@ -145,7 +145,11 @@ impl Drop for Screen {
 
 /// One that was just found.
 pub fn found_one(at: usize, (kind, name, reading): (Device, &str, Reading)) -> charge::find::Found {
-    let maker = if kind == Device::Mouse { "046D" } else { "03F0" };
+    let maker = match kind {
+        Device::Mouse => "046D",
+        Device::Headset => "03F0",
+        Device::Controller => "045E",
+    };
     charge::find::Found { via: format!("{maker}:{at}"), kind, name: name.into(), link: charge::find::Link::Radio, sure: true, reading }
 }
 
@@ -712,4 +716,149 @@ fn those_in_use_are_the_large_ones() {
     s.wait(1.0);
     assert_eq!(large(&s), ["MX Master 3S", HOUSE[3].1]);
     assert!(s.size() == size && s.words().contains(&"Cloud Alpha Wireless") && s.delay > Duration::from_secs(3600));
+}
+
+/// A week that anyone might have had, up to these levels now.
+pub fn lived(s: &Screen) {
+    let now = reader::clock();
+    let mut kept = s.app.reader.kept.lock().unwrap();
+    for item in &mut kept.devices {
+        let last = item.known.last.unwrap_or(50);
+        // Days ago, and how full.
+        let course: &[(f32, u8)] = match item.kind {
+            Device::Mouse => &[(6.9, 41), (6.0, 34), (5.1, 28), (5.05, 100), (4.0, 93), (3.0, 87), (2.0, 82), (1.0, 77)],
+            Device::Headset => &[(6.9, 64), (6.4, 55), (5.6, 37), (5.1, 22), (4.9, 100), (4.0, 88), (3.6, 80), (3.0, 71), (2.0, 58), (1.0, 47)],
+            Device::Controller => &[(6.0, 35), (4.2, 35), (4.0, 15), (3.8, 100), (2.4, 100), (2.2, 85), (1.2, 85), (1.0, 65)],
+        };
+        item.known.week = Default::default();
+        course.iter().for_each(|(ago, percent)| item.known.week.add(now - (ago * 86400.0) as u64, *percent));
+        item.known.week.add(now, last);
+    }
+}
+
+const DESK: [(Device, &str, Reading); 3] = [
+    (Device::Mouse, "G Pro X Superlight", Reading::Level { percent: 72, charging: false }),
+    (Device::Headset, "Cloud Alpha Wireless", Reading::Level { percent: 38, charging: false }),
+    (Device::Controller, "DualSense", Reading::Level { percent: 65, charging: false }),
+];
+
+#[test]
+fn a_controller_stands_below_the_rings() {
+    let mut s = Screen::of(&DESK, 1.0);
+    s.open(false);
+    assert_eq!(s.words(), ["72%", "Mouse", "38%", "Headset", "65%", "Controller"]);
+    for (reading, word) in [(Reading::Rough { step: charge::Step::Medium, charging: false }, "Medium"), (Reading::On, "On"), (Reading::Missing, "Off")] {
+        s.app.reader.kept.lock().unwrap().devices[2].known.hear(reading, reader::clock(), &Prefs::default());
+        s.wait(1.0);
+        assert_eq!(s.words()[4..], [word, "Controller"]);
+        assert!(s.delay > Duration::from_secs(3600));
+    }
+}
+
+#[test]
+fn pressing_one_shows_its_week() {
+    for scale in [1.0, 1.5] {
+        let mut s = Screen::of(&DESK, scale);
+        lived(&s);
+        s.open(false);
+        for (name, percent) in [("Mouse", "72%"), ("Headset", "38%"), ("Controller", "65%")] {
+            s.press(name);
+            assert!(matches!(s.app.page, Page::Week(_)), "{name}");
+            let words = s.words();
+            assert!(words.contains(&name) && words.contains(&percent) && words.iter().filter(|word| word.len() == 1).count() == 7, "{words:?}");
+            assert!(words.iter().any(|word| word.starts_with("Charged ")), "{words:?}");
+            assert!(s.delay > Duration::from_secs(3600), "it wants another frame in {:?}", s.delay);
+            let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 6.0);
+            for (at, (text, rect)) in s.texts.iter().enumerate() {
+                assert!(sheet.contains_rect(*rect), "{text} sticks out");
+                assert!(s.texts[at + 1..].iter().all(|(_, other)| !rect.shrink(0.5).intersects(other.shrink(0.5))), "{text} runs into another");
+            }
+            // The arrow and Escape both go back, and only then does Escape close it.
+            if name == "Mouse" {
+                s.escape();
+            } else {
+                s.click(sheet.min + vec2(17.0, 21.0));
+                s.wait(0.5);
+            }
+            assert!(s.app.page == Page::Rings && s.app.had_focus, "{name}");
+        }
+    }
+}
+
+/// One picture without anything in it already looks like a blink.
+#[test]
+fn a_week_never_begins_empty() {
+    let mut s = Screen::of(&DESK, 1.0);
+    lived(&s);
+    s.open(false);
+    s.click(s.place("Mouse"));
+    for picture in 0..20 {
+        let faint = s.paper.shapes.iter().filter_map(|one| if let Shape::Text(text) = &one.shape { Some(text.opacity_factor) } else { None }).fold(1.0, f32::min);
+        assert!(faint >= 0.4 && s.words().contains(&"Mouse") && s.words().contains(&"72%"), "{picture}: {faint}, {:?}", s.words());
+        s.frame(Vec::new());
+    }
+    assert!(matches!(s.app.page, Page::Week(_)));
+}
+
+#[test]
+fn nothing_runs_through_the_words_of_an_empty_week() {
+    let mut s = Screen::of(&[DESK[0], DESK[1], (Device::Controller, "Xbox Controller", Reading::Level { percent: 50, charging: false })], 1.0);
+    {
+        let mut kept = s.app.reader.kept.lock().unwrap();
+        kept.devices[2].known = Default::default();
+        kept.devices[2].known.now = Some(Reading::On);
+    }
+    s.open(false);
+    s.press("Controller");
+    let words = s.texts.iter().find(|(text, _)| text == "No level yet").unwrap().1;
+    for one in &s.paper.shapes {
+        if let Shape::LineSegment { points, .. } = &one.shape {
+            assert!(!words.y_range().contains(points[0].y), "a line at {}", points[0].y);
+        }
+    }
+}
+
+#[test]
+fn every_week_has_words_that_fit() {
+    let now = reader::clock();
+    let long = |days: u64| {
+        // A name as long as they get, a slow battery, and a charge on whatever day has the longest name.
+        let mut s = Screen::of(&[(Device::Controller, "Xbox Elite Controller Series 2", level(65)), (Device::Controller, "Xbox Controller", Reading::On)], 1.0);
+        let mut kept = s.app.reader.kept.lock().unwrap();
+        kept.devices[0].known.week = Default::default();
+        [(days * 86400 + 600, 20), (days * 86400, 100), (0, 65)].into_iter().for_each(|(ago, percent)| kept.devices[0].known.week.add(now - ago, percent));
+        kept.devices[0].known.hear(Reading::Missing, now, &Prefs::default());
+        kept.devices[0].known.at = now - 59 * 86400;
+        kept.devices[0].known.now = Some(Reading::Away);
+        drop(kept);
+        s.open(false);
+        s
+    };
+    for days in 1..=6 {
+        let mut s = long(days);
+        for id in [1, 2] {
+            s.app.show_week(id);
+            s.wait(1.0);
+            let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 6.0);
+            for (at, (text, rect)) in s.texts.iter().enumerate() {
+                assert!(sheet.contains_rect(*rect) && !text.contains('…'), "{text} sticks out");
+                assert!(s.texts[at + 1..].iter().all(|(_, other)| !rect.shrink(0.5).intersects(other.shrink(0.5))), "{text} runs into another");
+            }
+        }
+        assert!(s.words().contains(&"No level yet"));
+    }
+}
+
+#[test]
+fn a_week_of_something_that_is_gone_leads_back() {
+    let mut s = Screen::of(&DESK, 1.0);
+    s.open(false);
+    s.press("Controller");
+    s.app.reader.kept.lock().unwrap().devices.pop();
+    s.wait(1.0);
+    assert_eq!((s.app.page, s.words().len()), (Page::Rings, 4));
+    // Opened again it always begins with the rings.
+    s.press("Mouse");
+    s.open(false);
+    assert_eq!(s.app.page, Page::Rings);
 }

@@ -4,7 +4,8 @@
 <sub>One small program. No installer, no account. Online only to look for new versions, if you switch that on.</sub></p>
 
 - **At a glance.** The ring on the taskbar shows whichever is lowest: green, amber under 50%, red under 20%.
-- **Click it** for all of them. Point at a ring for roughly how many hours are left.
+- **Click it** for all of them: mice, headsets and game controllers. Point at one for roughly how many hours are left.
+- **Press one** to see how its battery went over the week.
 - **One quiet message** when something drops to 15%.
 - **Yours to change:** a ring, two rings or a battery, when the colours turn, and when it tells you.
 
@@ -14,11 +15,12 @@
 |---|---|
 | Tried | Logitech G Pro X Superlight, HyperX Cloud Alpha Wireless |
 | Should work | Most wireless mice and headsets from Logitech, Razer, SteelSeries, Corsair, HyperX and ASUS, and many smaller makers |
-| Any maker | Mice and headphones by Bluetooth, if Windows shows their battery |
+| Should work too | Wireless controllers: Xbox, PlayStation, Switch and others that Windows takes for an Xbox one |
+| Any maker | Mice, headphones and controllers by Bluetooth, if Windows shows their battery |
 
 [Every model by name](docs/devices.md). Apart from the first two, nobody has tried them with Charge yet. Have one? [Say how it goes](https://github.com/matisseduffield/charge/issues/new).
 
-<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Charge moving: both batteries, and the icon you pick"><img src="docs/several.webp" width="100%" align="top" alt="More than two? The ones in use stay large. Up to nine fit"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Charge moving: both batteries, and the icon you pick"><img src="docs/week.webp" width="100%" align="top" alt="Its week: Press one to see how it went"><img src="docs/several.webp" width="100%" align="top" alt="More than two? The ones in use stay large. Up to nine fit"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 

@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "charge"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 description = "How full the mouse and the headset are"
@@ -25,7 +25,7 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
-  "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging",
 ] }
 # Only for which output Windows plays on. The window library brings it along anyway.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }

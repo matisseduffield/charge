@@ -153,6 +153,73 @@ fn text(bytes: Vec<u8>) -> String {
     String::from_utf16_lossy(&letters)
 }
 
+/// The controllers that games see the way they see an Xbox one, and what Windows knows of their batteries.
+pub fn slots() -> Vec<crate::controller::Slot> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    /// The usual twenty bytes about what it can do, and then what only this one tells.
+    #[repr(C)]
+    #[derive(Default)]
+    struct More {
+        usual: [u16; 10],
+        maker: u16,
+        product: u16,
+        version: u16,
+        spare: u16,
+        rest: u32,
+    }
+    type Battery = unsafe extern "system" fn(u32, u8, *mut [u8; 2]) -> u32;
+    type About = unsafe extern "system" fn(u32, u32, u32, *mut More) -> u32;
+    static FOUND: std::sync::OnceLock<Option<(Battery, Option<About>)>> = std::sync::OnceLock::new();
+    // Not every Windows has it, and Charge starts all the same.
+    let found = FOUND.get_or_init(|| {
+        // SAFETY: the names end in a nought, it's never let go of again, and both are what Windows has there.
+        unsafe {
+            let library = LoadLibraryExW(wide("xinput1_4.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if library.is_null() {
+                return None;
+            }
+            let battery = GetProcAddress(library, c"XInputGetBatteryInformation".as_ptr().cast())?;
+            // It has no name, only a number.
+            let about = GetProcAddress(library, 108 as *const u8);
+            Some((std::mem::transmute::<unsafe extern "system" fn() -> isize, Battery>(battery), about.map(|about| std::mem::transmute::<unsafe extern "system" fn() -> isize, About>(about))))
+        }
+    });
+    let Some((battery, about)) = found else { return Vec::new() };
+    let one = |at: u32| {
+        let (mut state, mut more) = ([0u8; 2], More::default());
+        // SAFETY: both have the size that's written.
+        unsafe {
+            if battery(at, 0, &mut state) != 0 || state[0] == 0 {
+                return None;
+            }
+            if about.is_none_or(|about| about(1, at, 0, &mut more) != 0) {
+                more = More::default();
+            }
+        }
+        Some(crate::controller::Slot { maker: more.maker, product: more.product, kind: state[0], level: state[1] })
+    };
+    (0..4).filter_map(one).collect()
+}
+
+/// How many seconds the clock on the wall is ahead of the one that counts from 1970.
+pub fn east() -> i64 {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::{SystemInformation::{GetLocalTime, GetSystemTime}, Time::SystemTimeToFileTime},
+    };
+    let seconds = |read: unsafe extern "system" fn(*mut SYSTEMTIME)| {
+        let (mut time, mut file) = (SYSTEMTIME::default(), FILETIME::default());
+        // SAFETY: both are written into what's given.
+        unsafe {
+            read(&mut time);
+            SystemTimeToFileTime(&time, &mut file);
+        }
+        ((u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)) / 10_000_000) as i64
+    };
+    // A moment goes by between the two, and it's always whole quarters of an hour.
+    ((seconds(GetLocalTime) - seconds(GetSystemTime)) as f64 / 900.0).round() as i64 * 900
+}
+
 /// Everything Windows has listed for Bluetooth devices, also those that are off just now.
 pub fn bluetooth() -> Vec<Node> {
     let mut nodes = Vec::new();

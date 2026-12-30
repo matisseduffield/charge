@@ -1,11 +1,12 @@
 //! What is known about each device, what of it is shown, and what is kept for next time.
 
 use crate::{
-    Device, Reading,
+    Device, Reading, Step,
     disk,
     family,
     find::{Found, Link},
     prefs::{Follow, Prefs},
+    week::Week,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -18,6 +19,8 @@ const REFILLED: u8 = 10;
 const FULL: u8 = 98;
 /// How long it has to have been on, in seconds, and how much has to be gone, before guessing how long the rest will last.
 const ENOUGH: (u64, u8) = (2 * 3600, 3);
+/// Controllers count in tens or worse, and the first ten may have been nearly gone already.
+const ROUGHLY: u8 = 15;
 /// What hasn't been plugged in for this long, in seconds, is forgotten.
 const FORGOTTEN: u64 = 60 * 24 * 3600;
 /// More than anyone has.
@@ -28,6 +31,8 @@ const MOST: usize = 32;
 pub struct Known {
     /// The last level it gave.
     pub last: Option<u8>,
+    /// The same if that was only roughly.
+    pub step: Option<Step>,
     /// The message has been shown for this discharge.
     warned: bool,
     /// So has the one for when it's nearly empty.
@@ -39,6 +44,8 @@ pub struct Known {
     /// The level this discharge is counted from, and for how many seconds it has been on since.
     from: u8,
     on: u64,
+    /// How it went over the last days.
+    pub week: Week,
     /// What it said the last time it was asked. Nothing yet, right after the start.
     #[serde(skip)]
     pub now: Option<Reading>,
@@ -57,27 +64,33 @@ impl Known {
         // Two readings further apart than this don't show that it was on all the while.
         let unbroken = (2 * prefs.every + 1) * 60;
         let before = self.now.replace(reading);
-        if let Reading::Level { percent, charging } = reading {
+        if let Some((percent, charging)) = reading.level() {
+            self.week.add(when, percent);
             // A level can waver by a point or two without having been charged.
             let refilled = self.last.is_none_or(|last| percent > last.saturating_add(2));
             if charging || refilled || percent > self.from {
                 (self.from, self.on) = (percent, 0);
-            } else if matches!(before, Some(Reading::Level { charging: false, .. })) {
+            } else if matches!(before.and_then(Reading::level), Some((_, false))) {
                 let gone = when.saturating_sub(self.at);
                 self.on += if gone <= unbroken { gone } else { 0 };
             }
             self.at = when;
         }
-        match reading {
-            Reading::Level { percent, charging } => {
-                self.last = Some(percent);
+        match (reading.level(), reading) {
+            (Some((percent, charging)), _) => {
+                (self.last, self.step) = (Some(percent), reading.step());
                 // Also while it charges: nobody may have seen this charge begin.
                 self.told_full &= percent >= FULL - 3;
                 if charging && prefs.full && percent >= FULL && !self.told_full {
                     self.told_full = true;
                     return Some(News::Full);
                 }
-                if charging || percent >= prefs.low_at + REFILLED {
+                // The rough ones are far apart, and each may waver to the next.
+                let refilled = match reading.step() {
+                    Some(step) => matches!(step, Step::Medium | Step::Full),
+                    None => percent >= prefs.low_at + REFILLED,
+                };
+                if charging || refilled {
                     (self.warned, self.last_call) = (false, false);
                 } else if !prefs.low {
                     // Switched on later, it still comes for this discharge.
@@ -91,41 +104,56 @@ impl Known {
                     return Some(News::Low);
                 }
             }
-            Reading::Filling => {
+            (_, Reading::Filling) => {
                 (self.warned, self.last_call) = (false, false);
                 // Whatever level comes next is where the next discharge begins.
                 (self.from, self.on) = (0, 0);
             }
-            Reading::Away | Reading::Busy | Reading::Missing => {}
+            _ => {}
         }
         None
     }
 
     /// How many hours of use are left, going by this discharge so far.
     pub fn hours(&self) -> Option<u32> {
+        self.hours_after(ENOUGH.1)
+    }
+
+    fn hours_after(&self, enough: u8) -> Option<u32> {
+        // Only for those that count: the rough ones are too far apart.
         let Some(Reading::Level { percent, charging: false }) = self.now else { return None };
         let gone = self.from.saturating_sub(percent);
-        (self.on >= ENOUGH.0 && gone >= ENOUGH.1).then(|| (self.on as f64 / 3600.0 / f64::from(gone) * f64::from(percent)).round() as u32)
+        (self.on >= ENOUGH.0 && gone >= enough).then(|| (self.on as f64 / 3600.0 / f64::from(gone) * f64::from(percent)).round() as u32)
+    }
+
+    /// How long ago its last level came.
+    pub fn ago(&self, when: u64) -> String {
+        match when.saturating_sub(self.at) / 60 {
+            0 => "Just now".into(),
+            minutes @ 1..60 => format!("{minutes} min ago"),
+            minutes @ 60..1440 => format!("{} h ago", minutes / 60),
+            1440..2880 => "1 day ago".into(),
+            minutes => format!("{} days ago", minutes / 1440),
+        }
     }
 
     /// What the quiet line says instead while it's pointed at, if there's anything to add.
     pub fn more(&self, device: Device, when: u64) -> Option<String> {
+        let hours = if device == Device::Controller { self.hours_after(ROUGHLY) } else { self.hours() };
         match self.now {
-            Some(Reading::Level { .. }) => self.hours().map(|hours| if hours == 0 { "Under 1 h left".into() } else { format!("About {hours} h left") }),
-            Some(Reading::Away) if self.last.is_some() && self.at > 0 => {
-                let minutes = when.saturating_sub(self.at) / 60;
-                let ago = match minutes {
-                    0 => "Just now".into(),
-                    1..60 => format!("{minutes} min ago"),
-                    60..1440 => format!("{} h ago", minutes / 60),
-                    1440..2880 => "1 day ago".into(),
-                    _ => format!("{} days ago", minutes / 1440),
-                };
+            Some(Reading::Level { .. }) => hours.map(|hours| if hours == 0 { "Under 1 h left".into() } else { format!("About {hours} h left") }),
+            Some(Reading::Away | Reading::On | Reading::Missing) if self.last.is_some() && (device == Device::Controller || self.now == Some(Reading::Away)) && self.at > 0 => {
+                let ago = self.ago(when);
                 // The mouse still shows its level above this. The headset doesn't, so it comes along here.
-                Some(if device == Device::Mouse { ago } else { format!("{}%, {}", self.last?, ago.to_lowercase()) })
+                Some(if device == Device::Mouse { ago } else { format!("{}, {}", self.said()?, ago.to_lowercase()) })
             }
             _ => None,
         }
+    }
+
+    /// The last level in words.
+    pub fn said(&self) -> Option<String> {
+        self.last.map(|last| self.step.map_or_else(|| format!("{last}%"), |step| step.word().into()))
     }
 
     /// `name` is what stands below it, and `other` the program that may be holding it.
@@ -134,6 +162,10 @@ impl Known {
         let away = |word, line| Face { ring: None, number: Number::Word(word), bolt: false, awake: false, line };
         match self.now {
             Some(Reading::Level { percent, charging }) => Face { ring: Some(percent), number: Number::Percent(percent), bolt: charging, awake: true, line: name() },
+            Some(Reading::Rough { step, charging }) => Face { ring: Some(step.percent()), number: Number::Step(step.word()), bolt: charging, awake: true, line: name() },
+            Some(Reading::On) => Face { awake: true, ..away("On", name()) },
+            // It's switched off after every game, and there's hardly a difference to being unplugged.
+            Some(Reading::Away | Reading::Missing) if device == Device::Controller => away("Off", name()),
             // How far it is isn't known until it's unplugged, so there's no number to go by.
             Some(Reading::Filling) => Face { ring: self.last, number: Number::None, bolt: true, awake: true, line: "Charging".into() },
             // A mouse is hardly ever switched off, only asleep, and loses next to nothing meanwhile: its level still counts.
@@ -147,7 +179,7 @@ impl Known {
             Some(Reading::Missing) => away(if self.last.is_some() { "Unplugged" } else { "Not found" }, name()),
             // Something shows at once, and is put right within a second.
             None => match self.last {
-                Some(last) => Face { ring: Some(last), number: Number::Percent(last), bolt: false, awake: true, line: name() },
+                Some(last) => Face { ring: Some(last), number: self.step.map_or(Number::Percent(last), |step| Number::Step(step.word())), bolt: false, awake: true, line: name() },
                 None => Face { number: Number::None, ..away("", name()) },
             },
         }
@@ -157,6 +189,8 @@ impl Known {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Number {
     Percent(u8),
+    /// About how much, such as medium.
+    Step(&'static str),
     /// Why there's no number, such as that it's off.
     Word(&'static str),
     /// Only the bolt, or nothing yet.
@@ -175,7 +209,7 @@ pub struct Face {
     pub line: String,
 }
 
-/// A mouse or a headset that has been there.
+/// A mouse, a headset or a controller that has been there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Device,
@@ -234,6 +268,11 @@ impl Item {
         }
     }
 
+    /// How many hours of use are left.
+    pub fn hours(&self) -> Option<u32> {
+        self.known.hours_after(if self.kind == Device::Controller { ROUGHLY } else { ENOUGH.1 })
+    }
+
     pub fn face(&self, label: &str) -> Face {
         self.known.face(self.kind, label, self.program())
     }
@@ -249,6 +288,8 @@ impl Item {
 pub struct Told {
     pub label: String,
     pub percent: u8,
+    /// If that's only roughly.
+    pub step: Option<Step>,
     pub what: News,
 }
 
@@ -275,17 +316,29 @@ impl Kept {
         all
     }
 
-    /// The same for the popup: the two that are large, and then the rest. The large ones are the mouse and the headphones in use.
+    /// The same for the popup: the two that are large, and then the rest. The large ones are the mouse and the headphones in use, and a
+    /// controller only if one of those is missing.
     pub fn arranged(&self, prefs: &Prefs) -> (Vec<&Item>, Vec<&Item>) {
         let shown = self.shown(prefs);
-        let [mut mice, mut headsets] = Device::ALL.map(|kind| Self::of(&shown, kind));
+        let [mut mice, mut headsets, mut controllers] = Device::ALL.map(|kind| Self::of(&shown, kind));
         // A mouse falls asleep while it's in use. Windows goes on playing to a headset that was switched off.
         mice.sort_by_key(|item| (!item.main, !item.is_awake()));
         headsets.sort_by_key(|item| (!item.is_awake(), !item.main));
-        let first = if headsets.is_empty() { 2 } else if mice.is_empty() { 0 } else { 1 };
-        let more_mice = mice.split_off(first.min(mice.len()));
-        let more_headsets = headsets.split_off((2 - first).min(headsets.len()));
-        (mice.into_iter().chain(headsets).collect(), more_mice.into_iter().chain(more_headsets).collect())
+        controllers.sort_by_key(|item| !item.is_awake());
+        // One of each kind first, and then more of the same.
+        let mut room = 2usize;
+        let mut many = [&mice, &headsets, &controllers].map(|all| {
+            let one = all.len().min(1).min(room);
+            room -= one;
+            one
+        });
+        for (many, all) in many.iter_mut().zip([&mice, &headsets, &controllers]) {
+            let more = room.min(all.len() - *many);
+            *many += more;
+            room -= more;
+        }
+        let rest = [mice.split_off(many[0]), headsets.split_off(many[1]), controllers.split_off(many[2])];
+        ([mice, headsets, controllers].concat(), rest.concat())
     }
 
     /// There's more than one to choose between.
@@ -317,7 +370,7 @@ impl Kept {
 
     /// What the settings show: those that are switched off as well.
     pub fn listed(&self) -> Vec<&Item> {
-        let all = Prefs { mouse: true, headset: true, ..Default::default() };
+        let all = Prefs { mouse: true, headset: true, controller: true, ..Default::default() };
         let there = Self { devices: self.devices.iter().map(|item| Item { hidden: false, ..item.clone() }).collect(), anchor: None };
         let ids: Vec<u32> = there.shown(&all).iter().map(|item| item.id).collect();
         ids.into_iter().filter_map(|id| self.devices.iter().find(|item| item.id == id)).collect()
@@ -352,6 +405,7 @@ impl Kept {
         let whole = match kind {
             Device::Mouse => &mut prefs.mouse,
             Device::Headset => &mut prefs.headset,
+            Device::Controller => &mut prefs.controller,
         };
         // The switch for all of a kind also counts for those that are yet to come.
         let others_too = on && !*whole && !alone;
@@ -401,9 +455,9 @@ impl Kept {
             }
             if Self::is_on(item, prefs)
                 && let Some(what) = item.known.hear(new.reading, when, prefs)
-                && let Reading::Level { percent, .. } = new.reading
+                && let Some((percent, _)) = new.reading.level()
             {
-                news.push((item.id, percent, what));
+                news.push((item.id, percent, new.reading.step(), what));
             }
         }
         for (item, here) in self.devices.iter_mut().zip(here) {
@@ -419,7 +473,7 @@ impl Kept {
         });
         let shown = self.shown(prefs);
         let label = |id| shown.iter().find(|item| item.id == id).map(|item| Self::label(item, &shown));
-        news.into_iter().filter_map(|(id, percent, what)| Some(Told { label: label(id)?, percent, what })).collect()
+        news.into_iter().filter_map(|(id, percent, step, what)| Some(Told { label: label(id)?, percent, step, what })).collect()
     }
 
     /// Which of the known ones each of these is.
@@ -494,7 +548,7 @@ impl Kept {
     /// There's a mouse as well as a headset to choose between.
     pub fn has_both(&self, prefs: &Prefs) -> bool {
         let shown = self.shown(prefs);
-        Device::ALL.into_iter().all(|kind| shown.iter().any(|item| item.kind == kind))
+        [Device::Mouse, Device::Headset].into_iter().all(|kind| shown.iter().any(|item| item.kind == kind))
     }
 
     /// There's nothing to say about anything.
@@ -520,9 +574,8 @@ impl Kept {
     /// The lowest: of those that are on, a sleeping mouse included, or else of what was last known.
     pub fn lowest(of: &[&Item]) -> Option<u8> {
         let on = of.iter().filter_map(|item| match (item.known.now, item.kind) {
-            (Some(Reading::Level { percent, .. }), _) => Some(percent),
             (Some(Reading::Away), Device::Mouse) => item.known.last,
-            _ => None,
+            (now, _) => now.and_then(Reading::level).map(|(percent, _)| percent),
         });
         on.min().or_else(|| of.iter().filter_map(|item| item.known.last).min())
     }
@@ -538,11 +591,12 @@ impl Kept {
             match face.number {
                 Number::Percent(p) if face.bolt => format!("{name} {p}%, charging"),
                 Number::Percent(p) => format!("{name} {p}%"),
+                Number::Step(step) => format!("{name} {}{}", step.to_lowercase(), if face.bolt { ", charging" } else { "" }),
                 Number::None if face.bolt => format!("{name} charging"),
                 Number::Word(_) | Number::None => {
                     let why = if let Number::Word(word) = face.number { word.to_lowercase() } else { "off".into() };
-                    match item.known.last {
-                        Some(last) => format!("{name} {why}, last {last}%"),
+                    match item.known.said() {
+                        Some(last) => format!("{name} {why}, last {}", last.to_lowercase()),
                         None => format!("{name} {why}"),
                     }
                 }
@@ -578,6 +632,10 @@ impl Kept {
             }
         }
         for item in &mut kept.devices {
+            // The line begins with the last level from before there was one.
+            if let Some(last) = item.known.last.filter(|last| *last <= 100 && item.known.at > 0 && item.known.week.is_empty()) {
+                item.known.week.add(item.known.at, last);
+            }
             item.known.last = item.known.last.filter(|last| *last <= 100);
         }
         Ok(kept)
@@ -594,7 +652,7 @@ impl Kept {
             let old = self.devices[place].clone();
             let known = match new.known.at {
                 0 => Known { now: new.known.now, ..old.known },
-                at => Known { last: new.known.last, at, now: new.known.now, ..old.known },
+                at => Known { last: new.known.last, step: new.known.step, at, now: new.known.now, week: old.known.week.then(&new.known.week), ..old.known },
             };
             self.devices[place] = Item { id: old.id, hidden: old.hidden || new.hidden, main: old.main, known, ..new.clone() };
         }

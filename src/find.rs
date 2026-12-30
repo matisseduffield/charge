@@ -1,6 +1,6 @@
-//! Looks for every mouse and headset that Charge can ask, and asks them.
+//! Looks for every mouse, headset and controller that Charge can ask, and asks them.
 
-use crate::{Device, Reading, bluetooth, family, headset, logitech, seen::Seen, standard};
+use crate::{Device, Reading, bluetooth, controller, family, headset, logitech, seen::Seen, standard};
 use hidapi::HidApi;
 use std::{collections::HashMap, time::Instant};
 
@@ -30,7 +30,7 @@ pub struct Found {
 
 impl Found {
     pub fn is_live(&self) -> bool {
-        matches!(self.reading, Reading::Level { .. } | Reading::Filling)
+        matches!(self.reading, Reading::Level { .. } | Reading::Rough { .. } | Reading::Filling)
     }
 }
 
@@ -57,9 +57,13 @@ pub fn scan(api: &HidApi, memory: &mut Memory, seen: &mut Seen, wanted: &dyn Fn(
     let places = |address: &str, usage: u16| {
         api.device_list().any(|d| (d.usage_page(), d.usage()) == (1, usage) && bluetooth::address(&d.path().to_string_lossy()).as_deref() == Some(address))
     };
-    let by_bluetooth = bluetooth::gather(&crate::windows::bluetooth(), |at| places(at, 2), |at| places(at, 6));
+    let nodes = crate::windows::bluetooth();
+    let by_bluetooth = bluetooth::gather(&nodes, |at| places(at, 2), |at| places(at, 6), |at| places(at, 4) || places(at, 5));
     found.extend(by_bluetooth.into_iter().filter(|f| wanted(f.kind) && !skip(&f.via)));
-    let known = |maker, product| maker == logitech::LOGITECH || family::every().any(|f| f.maker == maker && f.product(product).is_some());
+    if wanted(Device::Controller) {
+        found.extend(controller::read(api, &nodes, skip));
+    }
+    let known = |maker, product| controller::listened(maker, product).is_some() || maker == logitech::LOGITECH || family::every().any(|f| f.maker == maker && f.product(product).is_some());
     found.extend(standard::read(api, wanted, &known).into_iter().filter(|f| !skip(&f.via)));
     once(found)
 }

@@ -87,6 +87,15 @@ fn line_of(ui: &egui::Ui, id: Id, rect: Rect, icon: Icon, colour: Color32, words
     answer.filter(|answer| answer.clicked()).map(|_| 0)
 }
 
+/// Its drawing and its colour on a line.
+fn drawing(kind: Device) -> (Icon, Color32) {
+    match kind {
+        Device::Mouse => (Icon::Mouse, BLUE),
+        Device::Headset => (Icon::Headset, VIOLET),
+        Device::Controller => (Icon::Controller, ORANGE),
+    }
+}
+
 fn percents(all: &[u8]) -> Vec<String> {
     all.iter().map(|p| format!("{p}%")).collect()
 }
@@ -223,7 +232,7 @@ impl App {
         kept
     }
 
-    fn click(&self) {
+    pub(super) fn click(&self) {
         reader::play(Sound::Switch, &self.reader.prefs.lock().unwrap());
     }
 
@@ -303,9 +312,10 @@ impl App {
                 continue;
             }
             let (icon, words) = match item.kind {
-                _ if same => (if item.kind == Device::Mouse { Icon::Mouse } else { Icon::Headset }, "Show this one"),
+                _ if same => (drawing(item.kind).0, "Show this one"),
                 Device::Mouse => (Icon::Mouse, "Show the mouse"),
                 Device::Headset => (Icon::Headset, "Show the headset"),
+                Device::Controller => (Icon::Controller, "Show the controller"),
             };
             let last = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LINE), rect.max);
             if line_of(ui, Id::unique(("show", item.id)), last, icon, BLUE, words, End::Switch(shows), true).is_some() {
@@ -328,12 +338,12 @@ impl App {
             }
             let rect = row(column, top, place);
             let shows = Kept::is_on(item, prefs);
-            let (icon, colour) = if item.kind == Device::Mouse { (Icon::Mouse, BLUE) } else { (Icon::Headset, VIOLET) };
+            let (icon, colour) = drawing(item.kind);
             let pressed = line_of(ui, Id::unique(("show", item.id)), rect, icon, colour, item.title(), End::Switch(shows), place > 0).is_some();
             let face = item.face("");
             let how = match face.number {
                 Number::Percent(p) => format!("{p}%"),
-                Number::Word(word) => word.into(),
+                Number::Word(word) | Number::Step(word) => word.into(),
                 Number::None => face.line.clone(),
             };
             let there = motion::turn(ui.ctx(), Id::unique(("shown", item.id)), shows, motion::QUICK);
@@ -454,7 +464,7 @@ impl App {
         let button_at = Rect::from_min_size(pos2(rect.right() - 20.0 - wide, rect.center().y - 17.0), vec2(wide, 34.0));
         if button(ui, button_at, Id::unique("try"), "Try it", None, Kind::Main, true) {
             motion::begin(ctx, Id::unique("hop"));
-            reader::tell(&Told { label: "Mouse".into(), percent: prefs.low_at, what: News::Low }, prefs);
+            reader::tell(&Told { label: "Mouse".into(), percent: prefs.low_at, step: None, what: News::Low }, prefs);
         }
 
         let top = room.top() + TOP + HIGH + 12.0;
@@ -577,7 +587,7 @@ impl App {
         write_mid(painter, middle + vec2(0.0, 98.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
         let least = |kind: Device| {
             let kept = self.reader.kept.lock().unwrap();
-            Kept::of(&kept.shown(prefs), kind).iter().filter_map(|item| item.known.hours()).min()
+            Kept::of(&kept.shown(prefs), kind).iter().filter_map(|item| item.hours()).min()
         };
         let hours = |kind: Device| least(kind).map_or_else(|| "Learning".to_owned(), |hours| format!("{hours} h"));
         let every = format!("{} min", prefs.every);

@@ -58,6 +58,7 @@ pub struct Prefs {
     /// Whether that kind is shown at all. A single one among several is switched off where it's kept.
     pub mouse: bool,
     pub headset: bool,
+    pub controller: bool,
     /// Whether the hours that are left are there without pointing at anything.
     pub time_left: bool,
     /// Minutes between two times of asking.
@@ -80,7 +81,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { mouse: true, headset: true, time_left: false, every: 5, style: Style::Ring, follow: Follow::Lowest, amber: 50, red: 20, low: true, low_at: 15, again: false, full: false, sound: false }
+        Self { mouse: true, headset: true, controller: true, time_left: false, every: 5, style: Style::Ring, follow: Follow::Lowest, amber: 50, red: 20, low: true, low_at: 15, again: false, full: false, sound: false }
     }
 }
 
@@ -89,6 +90,7 @@ impl Prefs {
         match device {
             Device::Mouse => self.mouse,
             Device::Headset => self.headset,
+            Device::Controller => self.controller,
         }
     }
 
@@ -107,10 +109,11 @@ impl Prefs {
         fn one_of<T: serde::de::DeserializeOwned + PartialEq + Copy>(all: &serde_json::Value, name: &str, of: &[T], usual: T) -> T {
             Some(read(all, name, usual)).filter(|found| of.contains(found)).unwrap_or(usual)
         }
-        let mouse = read(&all, "mouse", usual.mouse);
+        let (mouse, controller) = (read(&all, "mouse", usual.mouse), read(&all, "controller", usual.controller));
         Ok(Self {
             mouse,
-            headset: read(&all, "headset", usual.headset) || !mouse,
+            headset: read(&all, "headset", usual.headset) || !mouse && all.get("controller").is_none(),
+            controller,
             time_left: read(&all, "time_left", usual.time_left),
             every: one_of(&all, "every", &EVERY, usual.every),
             style: read(&all, "style", usual.style),

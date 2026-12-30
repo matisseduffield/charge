@@ -196,6 +196,29 @@ fn pictures() {
         s.open(false);
         save(&format!("{many} devices"), &s);
     }
+    for (name, pad) in [("percent", level(65)), ("rough", charge::Reading::Rough { step: charge::Step::Medium, charging: false }), ("off", charge::Reading::Away), ("on", charge::Reading::On)] {
+        let mut s = Screen::of(&[(Device::Mouse, "G Pro X Superlight", level(72)), (Device::Headset, "Cloud Alpha Wireless", level(38)), (Device::Controller, "Xbox Controller", level(65))], 2.0);
+        tests::lived(&s);
+        if pad == charge::Reading::On {
+            s.app.reader.kept.lock().unwrap().devices[2].known = Default::default();
+        }
+        s.app.reader.kept.lock().unwrap().devices[2].known.hear(pad, reader::clock(), &Prefs::default());
+        s.open(false);
+        save(&format!("controller {name}"), &s);
+        s.point("Mouse");
+        save(&format!("controller {name} pointed"), &s);
+        for one in ["Mouse", "Headset", "Controller"] {
+            s.open(false);
+            s.press(one);
+            save(&format!("week {name} {one}"), &s);
+        }
+        s.app.open_settings(Section::Devices);
+        s.wait(1.0);
+        save(&format!("controller {name} devices"), &s);
+    }
+    let mut s = Screen::of(&[(Device::Mouse, "G Pro X Superlight", level(72)), (Device::Controller, "DualSense", level(65))], 2.0);
+    s.open(false);
+    save("mouse and controller", &s);
     let mut s = new();
     s.open(true);
     s.point("Settings");

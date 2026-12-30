@@ -1,4 +1,4 @@
-//! Mice and headphones of any maker that are connected by Bluetooth. Windows asks those itself, for its own settings, so this only
+//! Mice, headphones and controllers of any maker that are connected by Bluetooth. Windows asks those itself, for its own settings, so this only
 //! looks up what it was told.
 
 use crate::{Device, Reading, find::{Found, Link, plain}};
@@ -28,7 +28,24 @@ pub fn address(id: &str) -> Option<String> {
     id.split(['&', '_', '\\', '#']).filter(|part| part.len() == 12).filter_map(digits).next_back()
 }
 
-fn kind(nodes: &[&Node], is_mouse: bool, is_keyboard: bool) -> Option<Device> {
+/// The maker's and the product's number, out of what Windows calls it: …_VID&0002045e_PID&0b13… or …_VID&02045e_PID&0b13….
+pub fn product(id: &str) -> Option<(u16, u16)> {
+    let id = id.to_ascii_uppercase();
+    let number = |what: &str| {
+        let digits = id[id.find(what)? + what.len()..].split(|c: char| !c.is_ascii_hexdigit()).next()?;
+        u16::from_str_radix(digits.get(digits.len().checked_sub(4)?..)?, 16).ok()
+    };
+    Some((number("VID&")?, number("PID&")?))
+}
+
+fn kind(nodes: &[&Node], is_mouse: bool, is_keyboard: bool, is_controller: bool) -> Option<Device> {
+    let name = nodes.iter().map(|node| node.name.to_lowercase()).collect::<Vec<_>>().join(" ");
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    // Xbox controllers have a few keys as well, and some keyboards can be played on.
+    let says_so = |node: &&Node| node.category.starts_with("Input.Gam") || node.class.is_some_and(|class| class >> 8 & 0x1F == 5 && matches!(class >> 2 & 0xF, 1 | 2));
+    if nodes.iter().any(says_so) || (is_controller && !is_mouse || has(&["xbox", "gamepad"])) && !has(&["keyboard", "headset"]) {
+        return Some(Device::Controller);
+    }
     if is_keyboard {
         return None;
     }
@@ -51,8 +68,6 @@ fn kind(nodes: &[&Node], is_mouse: bool, is_keyboard: bool) -> Option<Device> {
     if is_mouse {
         return Some(Device::Mouse);
     }
-    let name = nodes.iter().map(|node| node.name.to_lowercase()).collect::<Vec<_>>().join(" ");
-    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if has(&["speaker", "keyboard", "controller", "gamepad", "watch"]) {
         None
     } else if has(&["headset", "headphone", "earbud", "buds", "airpods"]) {
@@ -62,8 +77,8 @@ fn kind(nodes: &[&Node], is_mouse: bool, is_keyboard: bool) -> Option<Device> {
     }
 }
 
-/// `moves` and `types` say whether Windows takes the one with this address for a mouse, and for a keyboard.
-pub fn gather(nodes: &[Node], moves: impl Fn(&str) -> bool, types: impl Fn(&str) -> bool) -> Vec<Found> {
+/// `moves`, `types` and `plays` say whether Windows takes the one with this address for a mouse, a keyboard or a controller.
+pub fn gather(nodes: &[Node], moves: impl Fn(&str) -> bool, types: impl Fn(&str) -> bool, plays: impl Fn(&str) -> bool) -> Vec<Found> {
     let mut devices: BTreeMap<String, Vec<&Node>> = BTreeMap::new();
     for node in nodes {
         if let Some(address) = address(&node.id) {
@@ -72,7 +87,7 @@ pub fn gather(nodes: &[Node], moves: impl Fn(&str) -> bool, types: impl Fn(&str)
     }
     let one = |(address, nodes): (String, Vec<&Node>)| {
         let percent = nodes.iter().find_map(|node| node.percent)?;
-        let kind = kind(&nodes, moves(&address), types(&address))?;
+        let kind = kind(&nodes, moves(&address), types(&address), plays(&address))?;
         // The device itself, and not one of the things it can do, each of which has an entry with a longer name.
         let itself = nodes.iter().filter(|node| node.id.to_ascii_uppercase().contains("\\DEV_"));
         let name = itself.clone().map(|node| &node.name).find(|name| !name.is_empty()).or_else(|| nodes.iter().map(|node| &node.name).find(|name| !name.is_empty()))?;
