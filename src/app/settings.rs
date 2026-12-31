@@ -487,7 +487,7 @@ impl App {
                     *prefs = Prefs::default();
                     kept.devices.iter_mut().for_each(|item| item.hidden = false);
                 });
-                self.updates.turn(false);
+                self.updates.reset();
                 if kept {
                     self.say("Every setting is reset".into(), false);
                 }
@@ -509,9 +509,9 @@ impl App {
         if cfg!(test) {
             self.along ^= true;
         } else {
-            if platform::set_starts_with_windows(!self.along).is_err() {
+            if let Err(why) = platform::set_starts_with_windows(!self.along) {
                 self.problem = true;
-                self.say("Windows refused that".into(), true);
+                self.say(if popup::store::from_store() { why } else { "Windows refused that".into() }, true);
             }
             self.along = platform::starts_with_windows();
         }
@@ -522,7 +522,9 @@ impl App {
 
     fn about_page(&mut self, ui: &egui::Ui, room: Rect, prefs: &Prefs) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, room.top() + 160.0);
+        // From the Store there's no switch at the bottom, so the rest is a little lower.
+        let store = notice::from_store();
+        let middle = pos2(room.center().x, if store { room.top() + 190.0 } else { (room.top() + 160.0).min(room.bottom() - 366.0) });
         picture(painter, middle, 92.0, &logo(ui.ctx()), 1.0);
         write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
         write_mid(painter, middle + vec2(0.0, 98.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
@@ -546,7 +548,7 @@ impl App {
                 write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
             }
         }
-        if notice::switch(ui, Rect::from_min_size(pos2(left, middle.y + 248.0), vec2(3.0 * WIDE + 20.0, notice::SWITCH)), &self.updates) {
+        if !store && notice::switches(ui, Rect::from_min_size(pos2(left, middle.y + 248.0), vec2(3.0 * WIDE + 20.0, notice::SWITCHES)), &self.updates, "While it’s closed") {
             self.click();
         }
     }

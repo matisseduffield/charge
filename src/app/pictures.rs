@@ -26,6 +26,14 @@ fn pictures() {
     let mut s = new();
     s.open(false);
     save("popup", &s);
+    s.app.updates.pretend_new();
+    s.open(false);
+    save("asks", &s);
+    s.app.updates.answer(renew::Answer::Itself);
+    s.settings(Section::About);
+    save("asks about", &s);
+    let mut s = new();
+    s.open(false);
     for (name, stage) in [("found", Stage::Found), ("getting", Stage::Getting(62)), ("trouble", Stage::Trouble("No internet".into())), ("done", Stage::Done)] {
         tests::found(&s, stage);
         for page in [Page::Rings, Page::News] {
