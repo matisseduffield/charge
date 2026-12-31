@@ -22,6 +22,8 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - Without any, the popup has two empty rings and a button to look again. One that's gone says Unplugged, but only if nothing else of its kind is
   there. After two months it's forgotten.
 - The Cloud Alpha doesn't tell its level while it charges, so then there's only a bolt.
+- Most devices go by their battery's voltage, which the cable lifts at once: 76% becomes 91% in a second, and 87% when it's out again. So on the cable, and for
+  20 minutes after, the level goes up by a point a minute at most, from the last one before it. A charge that nobody saw, such as while the PC was off, counts at once.
 - The icon is put on the taskbar again 5, 15, 45 and 120 seconds after the start, and at every check, as a taskbar that starts later loses it.
 
 ## Settings
@@ -49,6 +51,8 @@ out, and tested with made-up answers.
 - `src/controller.rs` has the controllers. PlayStation and Switch ones are only listened to for a moment; by Bluetooth they leave the battery out until Steam or a game
   has switched them over, which Charge doesn't do, so until then it says On. For those that Windows takes for an Xbox controller it's what XInput says, in four steps, and
   nothing for Razer's, which always say they're nearly empty. If Bluetooth has the same one to the percent, that counts. A made-up controller, such as one of ViGEm's, is left out.
+- `src/settle.rs` keeps a level from jumping on the cable. `family::hides_charging` lists those that never say whether they charge. By Bluetooth Windows doesn't say so
+  either, and there a level that jumps is shown as it is, as someone may have put a fresh battery in.
 - `src/week.rs` keeps the last seven days.
 - `src/using.rs` finds out which are in use, and only looks if there are several of a kind. For headphones that's Windows' own output, or whatever else is
   being played on if that belongs to no headset, as with Sonar. For a mouse, Windows says which one moved while it's on its way to the icon: only which, not
