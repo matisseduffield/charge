@@ -43,7 +43,7 @@ impl App {
         if let Some(next) = next {
             ui.ctx().request_repaint_after(next);
         }
-        if button(ui, place, Id::unique("look again"), words, icon, Kind::Main, next.is_none()) {
+        if button(ui, place, Id::unique("look again"), words, icon, next.is_none()) {
             self.looked = Some(Instant::now());
             self.reader.look();
         }
