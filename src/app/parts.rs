@@ -3,12 +3,7 @@
 use super::*;
 use egui::{CornerRadius, Response, StrokeKind, epaint::RectShape, text::LayoutJob};
 
-pub const PINK: Color32 = Color32::from_rgb(0xE8, 0x57, 0x8E);
-pub const GREY: Color32 = Color32::from_rgb(0x6B, 0x72, 0x80);
-pub const LEAF: Color32 = Color32::from_rgb(0x34, 0xA8, 0x53);
 pub const ORANGE: Color32 = Color32::from_rgb(0xF0, 0xA3, 0x2E);
-pub const TEAL: Color32 = Color32::from_rgb(0x2F, 0xA7, 0xA0);
-pub const VIOLET: Color32 = Color32::from_rgb(0x8B, 0x7B, 0xFF);
 pub const CARD: Color32 = Color32::from_rgb(0x20, 0x23, 0x25);
 pub const RAISED: Color32 = Color32::from_rgb(0x30, 0x34, 0x37);
 pub const WARM: Color32 = Color32::from_rgb(0xFF, 0xB0, 0xA4);
@@ -64,10 +59,14 @@ pub fn draw(painter: &Painter, at: Pos2, icon: Icon, size: f32, width: f32, ink:
     }
 }
 
-/// A drawing on a coloured tile.
-pub fn badge(painter: &Painter, middle: Pos2, icon: Icon, colour: Color32, size: f32) {
-    painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(size)), round(size * 0.27), colour);
-    draw(painter, middle, icon, size * 0.62, 1.7, Color32::WHITE);
+/// What stands in front of a row of the settings: a drawing without a tile.
+pub type Sign = Icon;
+
+/// The one colour of every icon. Only logos have their own, and what says how something is.
+pub const ICON: Color32 = QUIET;
+
+pub fn sign(painter: &Painter, middle: Pos2, icon: Icon, size: f32, ink: Color32) {
+    draw(painter, middle, icon, size, 1.5, ink);
 }
 
 pub fn layout(painter: &Painter, words: &str, font: egui::FontId, wide: f32, ink: Color32) -> Arc<egui::Galley> {
@@ -80,6 +79,15 @@ pub fn layout(painter: &Painter, words: &str, font: egui::FontId, wide: f32, ink
 pub fn write(painter: &Painter, at: Pos2, words: &str, font: egui::FontId, wide: f32, ink: Color32) -> Rect {
     let galley = layout(painter, words, font, wide, ink);
     let start = pos2(at.x, motion::near(painter.ctx(), at.y - galley.size().y / 2.0));
+    let rect = Rect::from_min_size(start, galley.size());
+    painter.galley(start, galley, ink);
+    rect
+}
+
+/// The same, but ending there.
+pub fn write_to(painter: &Painter, end: Pos2, words: &str, font: egui::FontId, wide: f32, ink: Color32) -> Rect {
+    let galley = layout(painter, words, font, wide, ink);
+    let start = pos2(motion::near(painter.ctx(), end.x - galley.size().x), motion::near(painter.ctx(), end.y - galley.size().y / 2.0));
     let rect = Rect::from_min_size(start, galley.size());
     painter.galley(start, galley, ink);
     rect
@@ -130,28 +138,15 @@ pub fn icon_button(ui: &egui::Ui, middle: Pos2, size: f32, icon: Icon, says: &st
     answer
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    /// The one that's meant to be pressed.
-    Main,
-    Quiet,
-    /// It takes something away.
-    Danger,
-}
-
-/// A button with words, and maybe a drawing in front, filling `rect`.
-pub fn button(ui: &egui::Ui, rect: Rect, id: Id, words: &str, icon: Option<Icon>, kind: Kind, can: bool) -> bool {
+/// A button with words, and maybe a drawing in front, filling `rect`. It's the one that's meant to be pressed.
+pub fn button(ui: &egui::Ui, rect: Rect, id: Id, words: &str, icon: Option<Icon>, can: bool) -> bool {
     let answer = ui.interact(rect, id, if can { Sense::click() } else { Sense::hover() });
     answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, words));
     let (ctx, painter) = (ui.ctx(), ui.painter());
     let ready = motion::turn(ctx, id.with("ready"), can, motion::QUICK);
     let lit = if can { near(ctx, &answer) } else { 0.0 };
     let down = motion::turn(ctx, id.with("down"), answer.is_pointer_button_down_on(), 0.08);
-    let (fill, ink) = match kind {
-        Kind::Main => (white(22).lerp_to_gamma(TEXT.lerp_to_gamma(Color32::from_rgb(0xD8, 0xDB, 0xDE), lit), ready), white(90).lerp_to_gamma(look::PANEL, ready)),
-        Kind::Quiet => (white((26.0 + 14.0 * lit) as u8), TEXT),
-        Kind::Danger => (RED.gamma_multiply(0.16 + 0.1 * lit), WARM),
-    };
+    let (fill, ink) = (white(22).lerp_to_gamma(TEXT.lerp_to_gamma(Color32::from_rgb(0xD8, 0xDB, 0xDE), lit), ready), white(90).lerp_to_gamma(look::PANEL, ready));
     let rect = rect.shrink(down);
     painter.rect_filled(rect, round(rect.height() / 2.0), fill);
     focused(painter, rect.expand(2.0), rect.height() / 2.0 + 2.0, &answer);
@@ -213,28 +208,4 @@ pub fn part(ui: &egui::Ui, area: Rect) -> egui::Ui {
 
 pub fn card(painter: &Painter, rect: Rect) {
     painter.rect_filled(rect, round(13.0), CARD);
-}
-
-/// A few words next to each other, one of which counts. Gives back what was pressed.
-pub fn segments(ui: &egui::Ui, end: Pos2, name: &str, words: &[&str], on: usize) -> Option<usize> {
-    let sizes: Vec<f32> = words.iter().map(|w| layout(ui.painter(), w, bold(12.5), 200.0, TEXT).size().x.ceil() + 22.0).collect();
-    let all = Rect::from_min_max(pos2(end.x - sizes.iter().sum::<f32>() - 6.0, end.y - 15.0), pos2(end.x, end.y + 15.0));
-    ui.painter().rect_filled(all, round(9.0), Color32::from_black_alpha(90));
-    let (mut left, mut pressed) = (all.left() + 3.0, None);
-    for (at, (word, wide)) in words.iter().zip(sizes).enumerate() {
-        let rect = Rect::from_min_size(pos2(left, all.top() + 3.0), vec2(wide, 24.0));
-        left += wide;
-        let answer = press(ui, rect, Id::unique((name, at)), word);
-        let there = motion::turn(ui.ctx(), answer.id.with("on"), at == on, motion::QUICK);
-        if there > 0.0 {
-            let grown = Rect::from_center_size(rect.center(), rect.size() * (0.8 + 0.2 * there));
-            ui.painter().rect_filled(grown, round(7.0), Color32::from_rgb(0x4A, 0x50, 0x54).gamma_multiply(there));
-        }
-        focused(ui.painter(), rect, 7.0, &answer);
-        write_mid(ui.painter(), rect.center(), word, bold(12.5), wide, QUIET.lerp_to_gamma(TEXT, there.max(near(ui.ctx(), &answer))));
-        if answer.clicked() {
-            pressed = Some(at);
-        }
-    }
-    pressed
 }

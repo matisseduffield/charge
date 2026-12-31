@@ -340,9 +340,6 @@ fn every_page_fits_and_comes_to_rest() {
         for section in [Section::Devices, Section::Icon, Section::Messages, Section::General, Section::About] {
             let mut s = Screen::sized(Reading::Level { percent: 100, charging: true }, Reading::Away, scale);
             s.settings(section);
-            if s.words().contains(&"Advanced options") {
-                s.press("Advanced options");
-            }
             // How long ago it was asked changes once a minute. Nothing else wakes it.
             assert!(s.delay > Duration::from_secs(if section == Section::General { 0 } else { 3600 }), "{section:?} wants another frame in {:?}", s.delay);
             let room = Rect::from_min_size(Pos2::ZERO, SETTINGS).shrink(8.0);
@@ -364,14 +361,11 @@ fn the_settings_fit_on_a_low_screen() {
             let mut s = Screen::with(level(72), level(38));
             s.high = high;
             s.settings(section);
-            if s.words().contains(&"Advanced options") {
-                s.press("Advanced options");
-            }
             // Quitting is in the menu of the icon.
             assert!(s.words().contains(&"About") && !s.words().contains(&"Quit"));
             if section == Section::General {
-                s.press("Reset every setting");
-                s.press("Reset");
+                s.press("Reset settings");
+                s.press("Reset settings");
                 assert!(s.words().contains(&"Every setting is reset"));
             }
             let room = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(8.0);
@@ -422,7 +416,6 @@ fn what_is_chosen_counts_and_is_kept() {
     s.settings(Section::Icon);
     s.press("Headset");
     s.press("Battery");
-    s.press("Advanced options");
     s.press("40%");
     s.press("Messages");
     s.press("20%");
@@ -430,19 +423,18 @@ fn what_is_chosen_counts_and_is_kept() {
     let wanted = Prefs { follow: Follow::Headset, style: Style::Battery, amber: 40, low_at: 20, low: false, ..Default::default() };
     assert_eq!(s.prefs(), wanted);
     assert_eq!(Prefs::load(&s.folder.join("settings.json")), wanted);
-    assert!(!s.words().contains(&"Tell me at") && !s.words().contains(&"Advanced options"));
+    assert!(!s.words().contains(&"Tell me at") && !s.words().contains(&"Remind me again at 5%"));
     assert_eq!(reader::HEARD.get(), None, "nothing is heard until it's asked for");
     s.press("General");
     s.press("Sounds");
     assert_eq!(reader::HEARD.get(), Some(Sound::Full));
-    s.press("Advanced options");
-    assert_eq!(reader::HEARD.get(), Some(Sound::Switch));
     let wanted = Prefs { sound: true, ..wanted };
-    s.press("Reset every setting");
+    s.press("Reset settings");
+    assert_eq!(reader::HEARD.get(), Some(Sound::Switch));
     s.escape();
     assert_eq!(s.prefs(), wanted, "it was only asked about");
-    s.press("Reset every setting");
-    s.press("Reset");
+    s.press("Reset settings");
+    s.press("Reset settings");
     assert_eq!(s.prefs(), Prefs::default());
 }
 
@@ -638,9 +630,8 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     // Putting everything back switches it off too.
     s.press("Tell me about new versions");
     s.press("General");
-    s.press("Advanced options");
-    s.press("Reset every setting");
-    s.press("Reset");
+    s.press("Reset settings");
+    s.press("Reset settings");
     assert!(!s.app.updates.on());
 }
 
@@ -679,9 +670,8 @@ fn a_reset_that_isnt_kept_says_so() {
     s.settings(Section::General);
     // A folder of that name is in the way.
     std::fs::create_dir_all(s.folder.join("settings.json")).unwrap();
-    s.press("Advanced options");
-    s.press("Reset every setting");
-    s.press("Reset");
+    s.press("Reset settings");
+    s.press("Reset settings");
     let (words, bad, _) = s.app.toast.as_ref().unwrap();
     assert!(*bad && words.starts_with("Couldn’t save"), "{words}");
 }

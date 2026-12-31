@@ -4,7 +4,7 @@ use crate::reader::{self, Reader};
 use charge::{Device, NAME, icons::Icon, keep::{Face, Kept, Number}, prefs::Prefs, ring};
 use eframe::egui::{self, Align2, Color32, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
-    look::{self, BLUE, GREEN, QUIET, RED, ROOM, TEXT, WIDTH, bold, medium, white},
+    look::{self, BLUE, GREEN, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
     motion, notice, paint,
     platform::{self, Event, Window},
 };
@@ -15,6 +15,7 @@ use std::{
 
 pub mod card;
 mod empty;
+mod panes;
 mod parts;
 mod settings;
 mod week;
@@ -316,7 +317,7 @@ impl App {
         let first = if offer.is_some() { 1.0 } else { 0.0 };
         let row = |at: f32| Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + (first + at) * ROW), vec2(WIDTH - 2.0 * MARGIN, ROW));
         if let Some(words) = offer
-            && option(ui, row(-1.0), (Icon::Get, BLUE), &words, None)
+            && option(ui, row(-1.0), Icon::Get, &words, None)
         {
             self.updates.get();
             self.page = Page::News;
@@ -324,14 +325,14 @@ impl App {
             return;
         }
         let words = if self.problem { "Windows refused that" } else { "Start with Windows" };
-        if option(ui, row(0.0), (Icon::Sliders, parts::GREY), "Settings", None) {
+        if option(ui, row(0.0), Icon::Sliders, "Settings", None) {
             return self.open_settings(settings::Section::Devices);
         }
-        if option(ui, row(1.0), (Icon::Windows, BLUE), words, Some(self.along)) {
+        if option(ui, row(1.0), Icon::Windows, words, Some(self.along)) {
             self.problem = false;
             self.flip_along();
         }
-        if option(ui, row(2.0), (Icon::Power, RED), &format!("Quit {NAME}"), None) {
+        if option(ui, row(2.0), Icon::Power, &format!("Quit {NAME}"), None) {
             self.window.hide();
             // A test goes on.
             #[cfg(not(test))]
@@ -615,8 +616,8 @@ fn bolt(painter: &Painter, at: Pos2, size: f32, colour: Color32) {
     }
 }
 
-/// A row of the menu: a coloured tile with a drawing, words, and a switch if it's something that's on or off.
-fn option(ui: &mut egui::Ui, rect: Rect, (icon, tile): (Icon, Color32), words: &str, on: Option<bool>) -> bool {
+/// A row of the menu: a drawing, words, and a switch if it's something that's on or off.
+fn option(ui: &mut egui::Ui, rect: Rect, icon: Icon, words: &str, on: Option<bool>) -> bool {
     let id = Id::unique(("option", icon));
     let answer = ui.interact(rect, id, Sense::click());
     answer.widget_info(|| match on {
@@ -626,7 +627,7 @@ fn option(ui: &mut egui::Ui, rect: Rect, (icon, tile): (Icon, Color32), words: &
     let (ctx, painter) = (ui.ctx(), ui.painter());
     parts::glow(painter, rect, 10.0, 16, parts::near(ctx, &answer));
     parts::focused(painter, rect, 10.0, &answer);
-    parts::badge(painter, rect.left_center() + vec2(21.0, 0.0), icon, tile, 26.0);
+    parts::sign(painter, rect.left_center() + vec2(21.0, 0.0), icon, 18.0, parts::ICON);
     painter.text(pos2(rect.left() + 45.0, rect.center().y), Align2::LEFT_CENTER, words, medium(14.0), TEXT);
     if let Some(on) = on {
         parts::toggle(ui, rect.right_center() - vec2(25.0, 0.0), id, on);

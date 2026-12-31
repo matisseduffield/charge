@@ -3,6 +3,7 @@
 //! `CHARGE_PICTURES=<folder> cargo test pictures -- --ignored` puts one of each scene in that folder. Everything in them is made up.
 
 use super::*;
+use look::RED;
 pub use popup::paper::Paper;
 
 fn picture(paper: &Paper, ctx: &egui::Context, size: Vec2, scale: f32) -> image::RgbaImage {
@@ -115,20 +116,32 @@ fn pictures() {
     s.open(true);
     s.point("Settings");
     save("menu", &s);
+}
+
+/// The settings, page by page: `CHARGE_PICTURES=<folder> cargo test settings_pictures -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn settings_pictures() {
+    use settings::Section;
+    use tests::{Screen, level};
+    let folder = std::path::PathBuf::from(std::env::var_os("CHARGE_PICTURES").expect("CHARGE_PICTURES says where they go"));
+    let save = |name: &str, s: &Screen| picture(&s.paper, &s.ctx, s.size(), 2.0).save(folder.join(format!("{name}.png"))).unwrap();
+    let new = || Screen::sized(level(72), level(38), 2.0);
+    for many in [1, 4, 9] {
+        let mut s = Screen::of(&tests::HOUSE[..many], 2.0);
+        s.settings(Section::Devices);
+        save(&format!("{many} devices settings"), &s);
+    }
     std::thread::scope(|threads| for (name, section) in [("devices", Section::Devices), ("icon", Section::Icon), ("messages", Section::Messages), ("general", Section::General), ("about", Section::About)] {
         let (save, new) = (&save, &new);
         threads.spawn(move || {
         let mut s = new();
         s.settings(section);
         save(name, &s);
-        if matches!(section, Section::Icon | Section::Messages | Section::General) {
-            s.press("Advanced options");
-            save(&format!("{name} advanced"), &s);
-        }
         match section {
             Section::Icon => s.press("Number"),
             Section::Messages => s.press("Low battery"),
-            Section::General => s.press("Reset every setting"),
+            Section::General => s.press("Reset settings"),
             Section::Devices => s.press("Show the headset"),
             Section::About => return,
         }
