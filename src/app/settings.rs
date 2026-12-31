@@ -365,42 +365,54 @@ impl App {
         const HIGH: f32 = 128.0;
         let ctx = ui.ctx();
         let icons = self.icons(ctx, prefs);
-        let wide = (room.width() - 24.0) / 3.0;
+        let wide = (room.width() - 36.0) / 4.0;
+        let shown = 1.0 - 0.55 * motion::turn(ctx, Id::unique("dim"), !prefs.icon, motion::SMOOTH);
         for (at, style) in Style::ALL.into_iter().enumerate() {
             let rect = Rect::from_min_size(pos2(room.left() + at as f32 * (wide + 12.0), room.top() + TOP), vec2(wide, HIGH));
             let answer = press(ui, rect, Id::unique(("style", style)), style.title());
-            let on = motion::turn(ctx, answer.id.with("on"), prefs.style == style, motion::QUICK);
-            let painter = ui.painter();
+            let on = motion::turn(ctx, answer.id.with("on"), prefs.style == style && prefs.icon, motion::QUICK);
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(ui.opacity() * shown);
+            let painter = &painter;
             let rect = rect.shrink(1.5 * motion::turn(ctx, answer.id.with("down"), answer.is_pointer_button_down_on(), 0.08));
             painter.rect_filled(rect, round(14.0), CARD.lerp_to_gamma(Color32::from_rgb(0x2B, 0x27, 0x3D), on));
             glow(painter, rect, 14.0, 10, near(ctx, &answer) * (1.0 - on));
             painter.rect_stroke(rect, round(14.0), Stroke::new(1.5, VIOLET.gamma_multiply(on)), egui::StrokeKind::Inside);
             focused(painter, rect, 14.0, &answer);
             // A piece of a taskbar.
-            let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() + 52.0), vec2(wide - 40.0, 48.0));
+            let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() + 52.0), vec2(wide - 32.0, 48.0));
             painter.rect_filled(bar, round(11.0), Color32::from_black_alpha(90));
             picture(painter, bar.center(), 30.0, &icons[at], 1.0);
             for side in [-1.0, 1.0] {
-                painter.rect_filled(Rect::from_center_size(bar.center() + vec2(side * 48.0, 0.0), Vec2::splat(20.0)), round(6.0), white(16));
+                painter.rect_filled(Rect::from_center_size(bar.center() + vec2(side * 38.0, 0.0), Vec2::splat(18.0)), round(6.0), white(16));
             }
             write_mid(painter, pos2(rect.center().x, rect.bottom() - 25.0), style.title(), bold(13.5), wide, TEXT);
             if answer.clicked() {
-                self.choose(|prefs| prefs.style = style);
+                // Whoever picks how it looks wants to see it.
+                self.choose(|prefs| (prefs.style, prefs.icon) = (style, true));
             }
         }
         let mut top = room.top() + TOP + HIGH + 12.0;
         // With only one, or with both, there's nothing to choose.
-        let there = motion::turn(ctx, Id::unique("follow"), prefs.style != Style::Both && self.reader.kept.lock().unwrap().has_both(prefs), motion::SMOOTH);
+        let there = motion::turn(ctx, Id::unique("follow"), prefs.icon && prefs.style != Style::Both && self.reader.kept.lock().unwrap().has_both(prefs), motion::SMOOTH);
+        let without = motion::turn(ctx, Id::unique("without"), !prefs.icon, motion::SMOOTH);
+        let second = there.max(without);
+        card(ui.painter(), Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), LINE * (1.0 + second))));
+        if line(ui, row(room, top, 0), Icon::Ring, VIOLET, "On the taskbar", End::Switch(prefs.icon), false).is_some() {
+            self.choose(|prefs| prefs.icon ^= true);
+        }
+        let rect = row(room, top, 1);
+        if without > 0.0 {
+            // The way back, as there's nothing to click any more.
+            write(fade(ui, rect, without).painter(), rect.left_center() + vec2(50.0, 0.0), "Open Charge again to get back here", medium(13.0), 400.0, QUIET);
+        }
         if there > 0.0 {
-            let rect = row(room, top, 0);
-            let part = fade(ui, rect, there);
-            card(part.painter(), rect);
             let words = Follow::ALL.map(|follow| follow.title().to_owned());
-            if let Some(at) = line(&part, rect, Icon::Battery, LEAF, "Shows", End::Choice(&words, place_of(&Follow::ALL, &prefs.follow)), false) {
+            if let Some(at) = line(&fade(ui, rect, there * there), rect, Icon::Battery, LEAF, "Shows", End::Choice(&words, place_of(&Follow::ALL, &prefs.follow)), true).filter(|_| prefs.icon) {
                 self.choose(|prefs| prefs.follow = Follow::ALL[at]);
             }
-            top += (LINE + 12.0) * there;
         }
+        top += LINE * (1.0 + second) + 12.0;
         let more = self.advanced(ui, room, top, 2);
         if more > 0.0 {
             let part = &fade(ui, ui.clip_rect(), more);

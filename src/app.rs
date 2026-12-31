@@ -221,6 +221,7 @@ impl App {
             let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open))));
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
+            let before = self.page;
             match self.page {
                 Page::Rings if self.is_bare() => {
                     self.empty(ui, sheet);
@@ -241,6 +242,14 @@ impl App {
                     if !notice::page(ui, sheet, &self.updates, NAME, |painter, at, big| settings::picture(painter, at, big, &logo, 1.0)) {
                         self.page = Page::Rings;
                     }
+                }
+            }
+            // What the icon's menu has must be somewhere without an icon as well.
+            if before == Page::Rings && self.page == Page::Rings && !self.reader.prefs.lock().unwrap().icon {
+                let less = if notice::offer(&self.updates).is_some() { 14.0 } else { 0.0 };
+                if parts::icon_button(ui, sheet.right_top() + vec2(-21.0 - less, 21.0), 26.0, Icon::Sliders, "Menu").clicked() {
+                    self.along = platform::starts_with_windows();
+                    self.page = Page::Menu;
                 }
             }
         });

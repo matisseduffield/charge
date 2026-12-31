@@ -596,13 +596,22 @@ impl Kept {
 
     /// The level the icon shows.
     pub fn level(&self, prefs: &Prefs) -> Option<u8> {
+        self.on_icon(prefs).map(|(percent, _)| percent)
+    }
+
+    /// Whether that's one of four steps rather than a percent.
+    pub fn is_rough(&self, prefs: &Prefs) -> bool {
+        self.on_icon(prefs).is_some_and(|(_, rough)| rough)
+    }
+
+    fn on_icon(&self, prefs: &Prefs) -> Option<(u8, bool)> {
         let shown = self.shown(prefs);
         let only = match prefs.follow {
             Follow::Mouse => Self::of(&shown, Device::Mouse),
             Follow::Headset => Self::of(&shown, Device::Headset),
             Follow::Lowest => Vec::new(),
         };
-        Self::lowest(if only.is_empty() { &shown } else { &only })
+        Self::least(if only.is_empty() { &shown } else { &only })
     }
 
     pub fn of<'a>(all: &[&'a Item], kind: Device) -> Vec<&'a Item> {
@@ -611,11 +620,17 @@ impl Kept {
 
     /// The lowest: of those that are on, a sleeping mouse included, or else of what was last known.
     pub fn lowest(of: &[&Item]) -> Option<u8> {
+        Self::least(of).map(|(percent, _)| percent)
+    }
+
+    /// The same, and whether it's only a step.
+    fn least(of: &[&Item]) -> Option<(u8, bool)> {
+        let last = |item: &Item| item.known.last.map(|percent| (percent, item.known.step.is_some()));
         let on = of.iter().filter_map(|item| match (item.known.now, item.kind) {
-            (Some(Reading::Away), Device::Mouse) => item.known.last,
-            (now, _) => now.and_then(Reading::level).map(|(percent, _)| percent),
+            (Some(Reading::Away), Device::Mouse) => last(item),
+            (now, _) => now.and_then(|now| now.level().map(|(percent, _)| (percent, now.step().is_some()))),
         });
-        on.min().or_else(|| of.iter().filter_map(|item| item.known.last).min())
+        on.min().or_else(|| of.iter().filter_map(|item| last(item)).min())
     }
 
     /// When pointing at the icon.

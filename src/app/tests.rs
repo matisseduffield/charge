@@ -123,7 +123,17 @@ impl Screen {
         self.app.reader.prefs.lock().unwrap().clone()
     }
 
-    fn escape(&mut self) {
+    /// The button that the popup has if there's no icon on the bar.
+    pub fn menu(&mut self) {
+        self.click(self.menu_at());
+        self.wait(1.0);
+    }
+
+    fn menu_at(&self) -> Pos2 {
+        pos2(ROOM + WIDTH - 21.0, ROOM + 21.0)
+    }
+
+    pub fn escape(&mut self) {
         self.frame(vec![E::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         self.wait(0.5);
     }
@@ -370,6 +380,40 @@ fn the_settings_fit_on_a_low_screen() {
             }
         }
     }
+}
+
+#[test]
+fn without_an_icon_the_popup_leads_everywhere() {
+    let mut s = Screen::with(level(72), level(38));
+    s.open(false);
+    s.menu();
+    assert!(!s.words().contains(&"Quit Charge"), "the icon has it");
+    s.settings(Section::Icon);
+    s.press("Number");
+    s.press("On the taskbar");
+    assert!(!s.prefs().icon && s.prefs().style == Style::Number);
+    assert!(s.words().contains(&"Open Charge again to get back here") && !s.words().contains(&"Shows"));
+    assert_eq!(Prefs::load(&s.folder.join("settings.json")), s.prefs());
+    for bare in [false, true] {
+        if bare {
+            s.app.reader.kept.lock().unwrap().devices.clear();
+        }
+        // Starting it again opens the popup.
+        s.escape();
+        s.open(false);
+        s.menu();
+        assert!(s.words().contains(&"Quit Charge") && s.words().contains(&"Start with Windows"));
+        s.press("Settings");
+        assert!(s.app.settings.is_some());
+        s.escape();
+        s.settings(Section::Icon);
+    }
+    s.press("On the taskbar");
+    assert!(s.prefs().icon);
+    // Picking a look brings it back as well.
+    s.press("On the taskbar");
+    s.press("Ring");
+    assert!(s.prefs().icon && s.prefs().style == Style::Ring);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The tiny ring and battery take a short way where all of a dot is the same. Here's the long way, and both have to come to the same.
 
-use charge::{Device, Reading, find::{Found, Link}, keep::Kept, prefs::{Prefs, Style}, ring::{self, tone}};
+use charge::{Device, Reading, Step, digits, find::{Found, Link}, keep::Kept, prefs::{Prefs, Style}, ring::{self, tone}};
 
 fn ring_slowly(size: usize, percent: Option<u8>, edge: f32, thick: f32, turns: (u8, u8)) -> Vec<u8> {
     const FINE: usize = 6;
@@ -101,4 +101,69 @@ fn so_is_the_battery() {
             assert!(ring::tray(size, &kept, &prefs) == battery_slowly(size, percent, (prefs.amber, prefs.red)), "{size} {percent:?}");
         }
     }
+}
+
+/// Only the number: what's white, without the ring around it.
+fn written(dots: &[u8], size: usize, x: usize, y: usize) -> u8 {
+    let dot = &dots[(y * size + x) * 4..][..4];
+    let inside = (x as f32 + 0.5 - size as f32 / 2.0).hypot(y as f32 + 0.5 - size as f32 / 2.0) < size as f32 * 0.4;
+    if inside && dot[..3].iter().all(|c| *c > 200) { dot[3] } else { 0 }
+}
+
+#[test]
+fn every_number_can_be_told_from_the_others() {
+    for size in [16, 20, 24, 30, 32, 40, 48, 64] {
+        let all: Vec<Vec<u8>> = (0..=100).map(|p| digits::number(size, Some(p), ring::USUAL)).map(|dots| (0..size * size).map(|i| written(&dots, size, i % size, i / size)).collect()).collect();
+        for (at, one) in all.iter().enumerate() {
+            for (other, two) in all.iter().enumerate().skip(at + 1) {
+                let apart: u32 = one.iter().zip(two).map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+                assert!(apart > (size * size) as u32, "{at} and {other} look the same at {size}: {apart}");
+            }
+        }
+    }
+}
+
+/// Bars make an icon of 32 half as large, and one with room around it larger again.
+#[test]
+fn the_number_stays_clear_of_its_ring_and_the_ring_reaches_the_edge() {
+    for percent in 0..=100u8 {
+        let size = 64;
+        let dots = digits::number(size, Some(percent), ring::USUAL);
+        let solid = |x: usize, y: usize| dots[(y * size + x) * 4 + 3];
+        assert!([(0, 32), (63, 32), (32, 0), (32, 63)].iter().all(|(x, y)| solid(*x, *y) > 0), "{percent}");
+        // Beside the number there's a gap all the way down.
+        let first = (5..size).find(|x| (16..48).any(|y| solid(*x, y) > 0 && (*x as f32 - 32.0).hypot(y as f32 - 31.5) < 26.0)).unwrap();
+        let last = (0..size - 5).rev().find(|x| (16..48).any(|y| solid(*x, y) > 0 && (*x as f32 - 31.0).hypot(y as f32 - 31.5) < 26.0)).unwrap();
+        assert!(first >= 8 && last < 56 && first.abs_diff(63 - last) <= 5, "{percent} isn't in the middle: {first} to {last}");
+    }
+    assert_eq!(digits::number(32, Some(255), ring::USUAL), digits::number(32, Some(100), ring::USUAL));
+    assert_eq!(digits::number(32, None, ring::USUAL), ring::ring(32, None, 0.0, 2.5 / 32.0, ring::USUAL));
+}
+
+/// The noughts of 100 are the narrowest there are. At half the size, which is how a bar shows it, they still have to be open.
+#[test]
+fn a_hundred_stays_open() {
+    let dots = digits::number(32, Some(100), ring::USUAL);
+    let half = |x: usize, y: usize| (0..4).map(|i| u32::from(dots[((2 * y + i / 2) * 32 + 2 * x + i % 2) * 4 + 3])).sum::<u32>() / 4;
+    let row: Vec<_> = (2..14).map(|x| half(x, 8)).collect();
+    assert_eq!(row, [0, 255, 0, 255, 0, 0, 255, 0, 255, 0, 0, 255], "a line, and two noughts with room in them");
+}
+
+#[test]
+fn four_steps_are_no_number() {
+    let prefs = Prefs { style: Style::Number, ..Default::default() };
+    let one = |kind, name: &str, reading| Found { via: name.into(), kind, name: name.into(), link: Link::Radio, sure: true, reading };
+    let mouse = one(Device::Mouse, "A", Reading::Level { percent: 40, charging: false });
+    let pad = |step| one(Device::Controller, "B", Reading::Rough { step, charging: false });
+    let mut kept = Kept::default();
+    kept.hear(vec![mouse.clone(), pad(Step::Full)], 1_798_596_000, &prefs);
+    assert!(ring::is_number(&kept, &prefs) && ring::tray(32, &kept, &prefs) == digits::number(32, Some(40), ring::USUAL));
+    // The controller is the lowest now, and nobody knows its percent.
+    kept.hear(vec![mouse.clone(), pad(Step::Low)], 1_798_596_300, &prefs);
+    assert_eq!(kept.level(&prefs), Some(25));
+    assert!(!ring::is_number(&kept, &prefs) && ring::tray(32, &kept, &prefs) == ring::tray(32, &kept, &Prefs::default()));
+    // Switched off, its last step isn't a number either.
+    kept.hear(vec![pad(Step::Low)], 1_798_596_600, &prefs);
+    kept.hear(vec![one(Device::Controller, "B", Reading::Away)], 1_798_596_900, &Prefs { mouse: false, ..prefs.clone() });
+    assert!(!ring::is_number(&kept, &Prefs { mouse: false, ..prefs.clone() }));
 }

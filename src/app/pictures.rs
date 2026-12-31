@@ -126,13 +126,22 @@ fn pictures() {
             save(&format!("{name} advanced"), &s);
         }
         match section {
-            Section::Icon => s.press("Both"),
+            Section::Icon => s.press("Number"),
             Section::Messages => s.press("Low battery"),
             Section::General => s.press("Reset every setting"),
             Section::Devices => s.press("Show the headset"),
             Section::About => return,
         }
         save(&format!("{name} changed"), &s);
+        if section == Section::Icon {
+            s.press("On the taskbar");
+            save("icon away", &s);
+            s.escape();
+            s.open(false);
+            save("popup without an icon", &s);
+            s.menu();
+            save("menu without an icon", &s);
+        }
         });
     });
 }

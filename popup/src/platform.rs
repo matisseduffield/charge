@@ -120,6 +120,9 @@ static HAS_ICON: AtomicBool = AtomicBool::new(false);
 static HEARS: AtomicBool = AtomicBool::new(false);
 /// There's a new version, so the icon has a dot.
 static DOT: AtomicBool = AtomicBool::new(false);
+static DOT_LOW: AtomicBool = AtomicBool::new(false);
+/// Nobody wants an icon.
+static WITHOUT: AtomicBool = AtomicBool::new(false);
 /// What says that this is the only copy, for as long as it's open.
 static ONLY: AtomicIsize = AtomicIsize::new(0);
 /// A new version is taking over.
@@ -681,11 +684,22 @@ pub fn set_icon(picture: Picture, words: String) {
     }
 }
 
+/// Whether there's an icon on the bar at all. Without, starting the app again is what opens the popup, so that has to lead to everything
+/// the icon's menu does. Said before `set_icon`.
+pub fn want_icon(on: bool) {
+    WITHOUT.store(!on, Relaxed);
+}
+
 /// Whether the icon has a dot, for a new version.
 pub fn set_dot(on: bool) {
     if DOT.swap(on, Relaxed) != on && !tray_window().is_null() {
         unsafe { PostMessageW(tray_window(), ICON, 0, 0) };
     }
+}
+
+/// Where that dot goes: low, for an icon with something to read above. Said before `set_icon`.
+pub fn set_dot_low(low: bool) {
+    DOT_LOW.store(low, Relaxed);
 }
 
 /// Lets go of all that only one copy can have, for a new version that's about to start: being the only one, the icon, and the keys.
@@ -793,7 +807,7 @@ fn tray_icon(hwnd: HWND, message: NOTIFY_ICON_MESSAGE) -> bool {
         taskbar::ink(&mut picture.dots);
     }
     if DOT.load(Relaxed) {
-        crate::notice::dot(&mut picture);
+        crate::notice::dot(&mut picture, DOT_LOW.load(Relaxed));
     }
     let mut entry = entry(hwnd);
     entry.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -832,6 +846,14 @@ fn messages(hwnd: HWND) {
 /// while, and only then: nothing has to wake up once it's there.
 fn settle(hwnd: HWND) {
     if ASIDE.load(Relaxed) {
+        return;
+    }
+    if WITHOUT.load(Relaxed) {
+        // Also one that a bar has kept from before.
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &entry(hwnd)) };
+        HAS_ICON.store(false, Relaxed);
+        MESSAGES.lock().unwrap().clear();
+        unsafe { if HEARS.load(Relaxed) { KillTimer(hwnd, RETRY) } else { SetTimer(hwnd, RETRY, 5000, None) as i32 } };
         return;
     }
     // A busy bar can say no and still add it. Then changing it works.
@@ -1111,7 +1133,7 @@ pub fn follow_move() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// This test is also the programs in it, when it's started with a word for what they do.
@@ -1264,7 +1286,7 @@ mod tests {
     static STARTING: Mutex<()> = Mutex::new(());
 
     /// One test at a time: there's one window in front, and one popup being watched.
-    static TURN: Mutex<()> = Mutex::new(());
+    pub(crate) static TURN: Mutex<()> = Mutex::new(());
 
     /// Windows that belong to another thread, as the popup does. They wait off to the side, and aren't shown yet.
     fn made_elsewhere(name: &str, many: usize) -> Vec<Window> {

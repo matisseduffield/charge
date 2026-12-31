@@ -5,6 +5,9 @@ no installer, and online only to look for new versions if that's switched on. Wr
 
 - **Click** the icon for the popup. **Right-click** for Settings, Start with Windows and Quit.
 - The tiny ring is the lowest of those that are on. Green from 50, amber from 20, red below.
+- With the number in it, it's drawn on whole dots to stay sharp at that size (`src/digits.rs`). If the lowest is a controller that only knows four steps, the ring stays
+  empty inside, as a number would be made up.
+- The icon can be switched off. Opening Charge again opens the popup then, and that has a button for the menu. Messages come as before.
 - One silent message at 15%, once for each discharge.
 - They're asked every 5 minutes, whenever the popup opens, and two seconds after something was plugged in or out or the PC woke up. In between it uses no
   processor time.
@@ -25,7 +28,7 @@ no installer, and online only to look for new versions if that's switched on. Wr
 
 - **Devices**: which ones are shown (one always stays, and what isn't shown isn't asked), always show the time left. "Something missing? Tell us" opens
   a new issue on GitHub in the browser, with the numbers of the mice and headsets that are plugged in already filled in. Charge itself sends nothing.
-- **Taskbar icon**: a ring, both kinds as two rings, or a battery; whose level it shows; where amber and red begin.
+- **Taskbar icon**: a ring, the same with the level written in it, both kinds as two rings, or a battery; whose level it shows; whether it's on the taskbar at all; where amber and red begin.
 - **Messages**: low battery and at how much, when something is full, once more at 5%. Try it shows one.
 - **General**: start with Windows, how often to check, check now, sounds (off), reset.
 

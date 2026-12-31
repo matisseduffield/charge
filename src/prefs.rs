@@ -9,17 +9,20 @@ use std::path::Path;
 pub enum Style {
     #[default]
     Ring,
+    /// The same ring with the level written in it.
+    Number,
     /// The mice around the headsets, the lowest of each.
     Both,
     Battery,
 }
 
 impl Style {
-    pub const ALL: [Self; 3] = [Self::Ring, Self::Both, Self::Battery];
+    pub const ALL: [Self; 4] = [Self::Ring, Self::Number, Self::Both, Self::Battery];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Ring => "Ring",
+            Self::Number => "Number",
             Self::Both => "Both",
             Self::Battery => "Battery",
         }
@@ -63,6 +66,8 @@ pub struct Prefs {
     pub time_left: bool,
     /// Minutes between two times of asking.
     pub every: u64,
+    /// Whether there's an icon on the taskbar at all. Without, opening Charge again opens the popup.
+    pub icon: bool,
     pub style: Style,
     pub follow: Follow,
     /// Amber below this, and red below that.
@@ -81,7 +86,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { mouse: true, headset: true, controller: true, time_left: false, every: 5, style: Style::Ring, follow: Follow::Lowest, amber: 50, red: 20, low: true, low_at: 15, again: false, full: false, sound: false }
+        Self { mouse: true, headset: true, controller: true, time_left: false, every: 5, icon: true, style: Style::Ring, follow: Follow::Lowest, amber: 50, red: 20, low: true, low_at: 15, again: false, full: false, sound: false }
     }
 }
 
@@ -116,6 +121,7 @@ impl Prefs {
             controller,
             time_left: read(&all, "time_left", usual.time_left),
             every: one_of(&all, "every", &EVERY, usual.every),
+            icon: read(&all, "icon", usual.icon),
             style: read(&all, "style", usual.style),
             follow: read(&all, "follow", usual.follow),
             amber: one_of(&all, "amber", &AMBERS, usual.amber),

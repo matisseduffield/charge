@@ -348,6 +348,8 @@ pub fn show(told: &Told, prefs: &Prefs, still: impl Fn(&Told) -> Option<Told> + 
 
 fn show_icon(kept: &Kept, prefs: &Prefs) {
     let size = platform::icon_size();
+    platform::want_icon(prefs.icon);
+    platform::set_dot_low(ring::is_number(kept, prefs));
     platform::set_icon(Picture { size, dots: ring::tray(size, kept, prefs) }, kept.words(prefs));
 }
 

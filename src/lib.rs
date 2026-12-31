@@ -6,6 +6,7 @@ pub mod centurion;
 pub mod compx;
 pub mod controller;
 pub mod corsair;
+pub mod digits;
 pub mod disk;
 pub mod family;
 pub mod find;

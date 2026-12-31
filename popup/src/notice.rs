@@ -372,12 +372,13 @@ pub fn spot(painter: &Painter, at: Pos2, there: f32) {
     }
 }
 
-/// The dot on the icon, at its top right, with a gap around it so that it stands out from whatever is under it.
+/// The dot on the icon, at its top right, with a gap around it so that it stands out from whatever is under it. Or a smaller one at its
+/// lower right, for an icon with something to read above.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn dot(picture: &mut Picture) {
+pub(crate) fn dot(picture: &mut Picture, low: bool) {
     let size = picture.size as f32;
-    let (radius, gap) = (size * 0.19, size * 0.065);
-    let middle = (size - radius - 0.5, radius + 0.5);
+    let (radius, gap) = if low { (size * 0.1, size * 0.045) } else { (size * 0.19, size * 0.065) };
+    let middle = (size - radius - 0.5, if low { size - radius - 0.5 } else { radius + 0.5 });
     for (at, dot) in picture.dots.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((at % picture.size) as f32 + 0.5, (at / picture.size) as f32 + 0.5);
         let far = (x - middle.0).hypot(y - middle.1);
@@ -396,10 +397,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_low_dot_leaves_what_is_to_be_read() {
+        for size in [32, 40, 48, 64] {
+            let mut picture = Picture { size, dots: vec![255; size * size * 4] };
+            dot(&mut picture, true);
+            let at = |x: usize, y: usize| &picture.dots[(y * size + x) * 4..][..4];
+            // The middle, where a number is.
+            assert!((0..size * size).all(|i| i % size >= size * 13 / 16 || i / size >= size * 3 / 4 || at(i % size, i / size) == [255; 4]), "{size}");
+            assert_eq!(at(size * 14 / 16, size * 14 / 16), [BLUE.r(), BLUE.g(), BLUE.b(), 255]);
+        }
+    }
+
+    #[test]
     fn the_dot_is_in_its_corner_with_nothing_right_beside_it() {
         for size in [16, 20, 32, 48] {
             let mut picture = Picture { size, dots: vec![255; size * size * 4] };
-            dot(&mut picture);
+            dot(&mut picture, false);
             let at = |x: f32, y: f32| { let i = ((y * size as f32) as usize * size + (x * size as f32) as usize) * 4; picture.dots[i..i + 4].to_vec() };
             assert_eq!(at(0.8, 0.2), [BLUE.r(), BLUE.g(), BLUE.b(), 255]);
             assert_eq!(at(0.2, 0.8), [255; 4]);

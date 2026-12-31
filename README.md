@@ -7,7 +7,7 @@
 - **Click it** for all of them: mice, headsets and game controllers. Point at one for roughly how many hours are left.
 - **Press one** to see how its battery went over the week.
 - **One quiet message** when something drops to 15%.
-- **Yours to change:** a ring, two rings or a battery, when the colours turn, and when it tells you.
+- **Yours to change:** a ring, the number in it, two rings, a battery or no icon at all, when the colours turn, and when it tells you.
 - **Light.** 6 MB of RAM at rest and one file of 7 MB, written in Rust. Logitech G HUB and HyperX NGENUITY together take 118 MB, and 1.2 GB on the disk. [How it was measured](https://github.com/matisseduffield/kit/blob/main/docs/notes.md#how-light-they-are)
 
 ## Works with
@@ -21,7 +21,7 @@
 
 [Every model by name](docs/devices.md). Apart from the first two, nobody has tried them with Charge yet. Have one? [Say how it goes](https://github.com/matisseduffield/charge/issues/new).
 
-<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Charge moving: both batteries, and the icon you pick"><img src="docs/week.webp" width="100%" align="top" alt="Its week: Press one to see how it went"><img src="docs/several.webp" width="100%" align="top" alt="More than two? The ones in use stay large. Up to nine fit"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, two rings or a battery"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Charge moving: both batteries, and the icon you pick"><img src="docs/week.webp" width="100%" align="top" alt="Its week: Press one to see how it went"><img src="docs/several.webp" width="100%" align="top" alt="More than two? The ones in use stay large. Up to nine fit"><img src="docs/icon.webp" width="100%" align="top" alt="Your icon: A ring, the number, two rings, a battery or none at all"><img src="docs/message.webp" width="100%" align="top" alt="One quiet message: When something runs low, and not before"></p>
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 

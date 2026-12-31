@@ -1,7 +1,7 @@
 //! The tiny ring on the taskbar, and the app's own icon, drawn dot by dot so they're sharp at any size.
 
 use crate::{
-    Device,
+    Device, digits,
     keep::Kept,
     prefs::{Prefs, Style},
 };
@@ -135,6 +135,11 @@ fn battery(size: usize, percent: Option<u8>, turns: (u8, u8)) -> Vec<u8> {
     dots
 }
 
+/// Whether there's a number to read on the icon. Some controllers only have four steps, and one would be made up.
+pub fn is_number(kept: &Kept, prefs: &Prefs) -> bool {
+    prefs.style == Style::Number && !kept.is_rough(prefs)
+}
+
 /// For the taskbar.
 pub fn tray(size: usize, kept: &Kept, prefs: &Prefs) -> Vec<u8> {
     let turns = (prefs.amber, prefs.red);
@@ -142,6 +147,7 @@ pub fn tray(size: usize, kept: &Kept, prefs: &Prefs) -> Vec<u8> {
     let [mice, headsets, _] = Device::ALL.map(|kind| Kept::of(&shown, kind));
     match prefs.style {
         Style::Battery => battery(size, kept.level(prefs), turns),
+        Style::Number if is_number(kept, prefs) => digits::number(size, kept.level(prefs), turns),
         Style::Both if !mice.is_empty() && !headsets.is_empty() => {
             let mut dots = ring(size, Kept::lowest(&mice), 0.03, 0.14, turns);
             let inner = ring(size, Kept::lowest(&headsets), 0.25, 0.14, turns);
