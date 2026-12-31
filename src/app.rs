@@ -102,6 +102,7 @@ impl App {
             window.hide_once_drawn();
         } else {
             // Nothing opened it, so nothing will say that it can be seen either.
+            app.asks_again();
             motion::settle(false);
             app.unseen = false;
             motion::begin(&cc.egui_ctx, opening());
@@ -115,6 +116,16 @@ impl App {
     fn with(ctx: egui::Context, window: Window, reader: Reader, events: mpsc::Receiver<Event>) -> Self {
         let updates = notice::asleep(NAME, VERSION, reader.file.parent().unwrap_or(&reader.file));
         Self { ctx, window, updates, reader, events, page: Page::Rings, along: false, problem: false, unseen: true, waiting: false, opened: Instant::now(), had_focus: false, size: Vec2::ZERO, settings: None, toast: None, looked: None }
+    }
+
+    /// Whether the card that asks about new versions is there this time.
+    fn asks_again(&self) {
+        notice::opened(&self.ctx, &self.updates, (!cfg!(test)).then(platform::room));
+    }
+
+    /// How much higher the window is for it.
+    fn extra(&self) -> f32 {
+        if self.page == Page::Rings { notice::extra(&self.ctx, self.whole().y - 2.0 * ROOM) } else { 0.0 }
     }
 
     fn take_events(&mut self, ctx: &egui::Context) {
@@ -139,6 +150,7 @@ impl App {
                     // Written down along with the levels.
                     self.reader.kept.lock().unwrap().anchor = platform::anchor();
                     self.reader.ask_again();
+                    self.asks_again();
                 }
                 Event::Shown => {
                     self.unseen = false;
@@ -190,9 +202,12 @@ impl App {
             }
             return;
         }
-        let sheet = Rect::from_min_size(Pos2::ZERO, self.whole()).shrink(ROOM);
+        let extra = self.extra();
+        let all = Rect::from_min_size(Pos2::ZERO, self.whole() + vec2(0.0, extra)).shrink(ROOM);
+        let sheet = notice::beside(&ctx, all, extra);
+        let asks = notice::card_at(&ctx, all);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Rings && notice::on_badge(&self.updates, sheet, at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Rings && (notice::on_badge(&self.updates, sheet, at) || asks.is_some_and(|card| card.contains(at)))));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         // Clicking anywhere else closes it, on the shadow too.
@@ -219,7 +234,8 @@ impl App {
         };
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             // It comes up a little from the bar.
-            let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open))));
+            let up = vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open)));
+            let (sheet, all) = (sheet.translate(up), all.translate(up));
             ui.multiply_opacity(open);
             look::sheet(ui.painter(), sheet);
             let before = self.page;
@@ -245,6 +261,12 @@ impl App {
                     }
                 }
             }
+            if before == Page::Rings && self.page == Page::Rings {
+                let logo = settings::logo(ui.ctx());
+                if let Some(answer) = notice::ask(ui, all, NAME, |painter, at, big| settings::picture(painter, at, big, &logo, 1.0)) {
+                    self.updates.answer(answer);
+                }
+            }
             // What the icon's menu has must be somewhere without an icon as well.
             if before == Page::Rings && self.page == Page::Rings && !self.reader.prefs.lock().unwrap().icon {
                 let less = if notice::offer(&self.updates).is_some() { 14.0 } else { 0.0 };
@@ -258,7 +280,7 @@ impl App {
             // It becomes another window from the next frame on.
             return;
         }
-        let size = (self.whole() * ctx.pixels_per_point()).round();
+        let size = ((self.whole() + vec2(0.0, self.extra())) * ctx.pixels_per_point()).round();
         if size != self.size {
             self.size = size;
             ctx.request_repaint();
@@ -350,7 +372,7 @@ impl eframe::App for App {
             return;
         }
         self.take_events(ctx);
-        notice::tend(&self.updates, NAME, true);
+        notice::tend(&self.updates, NAME, true, true);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

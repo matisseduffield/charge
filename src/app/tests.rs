@@ -95,7 +95,7 @@ impl Screen {
     }
 
     pub fn size(&self) -> Vec2 {
-        if self.app.settings.is_some() { SETTINGS.min(vec2(SETTINGS.x, self.high)) } else { self.app.whole() }
+        if self.app.settings.is_some() { SETTINGS.min(vec2(SETTINGS.x, self.high)) } else { self.app.whole() + vec2(0.0, self.app.extra()) }
     }
 
     pub fn settings(&mut self, section: Section) {
@@ -633,6 +633,40 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     s.press("Reset settings");
     s.press("Reset settings");
     assert!(!s.app.updates.on());
+}
+
+/// Every time it opens until there's an answer, and never after.
+#[test]
+fn it_asks_once_how_someone_wants_new_versions() {
+    const ASKS: &str = "Keep Charge up to date?";
+    for (answer, on, auto) in [("Automatically", true, true), ("Just tell me", true, false), ("No", false, false)] {
+        let mut s = Screen::with(level(72), level(38));
+        s.open(false);
+        let small = s.size();
+        assert!(!s.words().contains(&ASKS));
+        s.app.updates.pretend_new();
+        for _ in 0..2 {
+            s.app.close();
+            s.open(false);
+            assert_eq!(s.size() - small, vec2(0.0, 114.0));
+            // The popup under it does what it always does.
+            assert!(s.words().contains(&ASKS) && s.words().contains(&"72%"));
+            assert!(!s.app.updates.on() && !s.folder.join("updates.json").exists(), "nothing goes online before that");
+        }
+        // Beside its buttons nothing happens, and the popup stays.
+        s.press(ASKS);
+        assert_eq!((s.app.page, s.app.updates.asks()), (Page::Rings, true));
+        s.press(answer);
+        assert_eq!((s.app.updates.on(), s.app.updates.auto()), (on, auto));
+        assert!(!s.words().contains(&ASKS) && s.words().contains(&"72%"));
+        s.app.close();
+        s.open(false);
+        assert!(!s.words().contains(&ASKS));
+        assert_eq!(s.size(), small);
+        s.settings(Section::About);
+        s.press("Update automatically");
+        assert_eq!((s.app.updates.on(), s.app.updates.auto()), (on, !auto));
+    }
 }
 
 #[test]

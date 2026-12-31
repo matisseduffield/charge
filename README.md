@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.webp" alt="Charge: mouse and headset battery on your taskbar"></p>
 
 <p align="center"><a href="https://github.com/matisseduffield/charge/releases/latest/download/Charge.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
-<sub>One small program. No installer, no account. Online only to look for new versions, if you switch that on.</sub></p>
+<sub>One small program. No installer, no account. Online only to look for new versions, if you say yes to that.</sub></p>
 
 - **At a glance.** The ring on the taskbar shows whichever is lowest: green, amber under 50%, red under 20%.
 - **Click it** for all of them: mice, headsets and game controllers. Point at one for roughly how many hours are left.
