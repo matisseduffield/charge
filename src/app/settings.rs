@@ -118,7 +118,7 @@ impl App {
             Section::Icon => self.icon_page(&page, inner, &prefs),
             Section::Messages => self.messages_page(&page, inner, &prefs),
             Section::General => self.general_page(&page, inner, &prefs),
-            Section::About => self.about_page(&page, inner, &prefs),
+            Section::About => self.about_page(&page, inner),
         }
         let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !self.settings.as_mut().is_some_and(|settings| std::mem::take(&mut settings.sure));
         if icon_button(ui, pos2(all.right() - 28.0, TITLE), 30.0, Icon::Cross, "Close").clicked() || escape {
@@ -520,35 +520,31 @@ impl App {
 
     // ------------------------------------------------------------ about
 
-    fn about_page(&mut self, ui: &egui::Ui, room: Rect, prefs: &Prefs) {
+    fn about_page(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
         // From the Store there's no switch at the bottom, so the rest is a little lower.
         let store = notice::from_store();
-        let middle = pos2(room.center().x, if store { room.top() + 190.0 } else { (room.top() + 160.0).min(room.bottom() - 366.0) });
-        picture(painter, middle, 92.0, &logo(ui.ctx()), 1.0);
-        write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
-        write_mid(painter, middle + vec2(0.0, 98.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
-        let least = |kind: Device| {
-            let kept = self.reader.kept.lock().unwrap();
-            Kept::of(&kept.shown(prefs), kind).iter().filter_map(|item| item.hours()).min()
-        };
-        let hours = |kind: Device| least(kind).map_or_else(|| "Learning".to_owned(), |hours| if hours == 0 { "Under 1 h".into() } else { format!("{hours} h") });
-        let every = format!("{} min", prefs.every);
-        let tiles = [(Icon::Mouse, hours(Device::Mouse), "Mouse time left"), (Icon::Headset, hours(Device::Headset), "Headset time left"), (Icon::Clock, every, "Between checks")];
+        let (buttons, spot, less) = popup::links::places(notice::has_card(&self.updates));
+        let middle = pos2(room.center().x, (if store { room.top() + 186.0 } else { (room.top() + 156.0).min(room.bottom() - 370.0) }) + less * 0.375);
+        picture(painter, middle, 72.0, &logo(ui.ctx()), 1.0);
+        write_mid(painter, middle + vec2(0.0, 55.0), NAME, bold(22.0), 200.0, TEXT);
+        write_mid(painter, middle + vec2(0.0, 77.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
+        let mut pressed = popup::links::row(ui, middle + vec2(0.0, buttons), NAME, VERSION);
         const WIDE: f32 = 132.0;
         let left = room.center().x - (3.0 * WIDE + 20.0) / 2.0;
         if notice::has_card(&self.updates) {
-            notice::card(ui, Rect::from_min_size(pos2(left, middle.y + 132.0), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
+            notice::card(ui, Rect::from_min_size(pos2(left, middle.y + spot), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
         } else {
-            for (at, (icon, number, words)) in tiles.into_iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), middle.y + 132.0), vec2(WIDE, 104.0));
-                card(painter, rect);
-                sign(painter, rect.min + vec2(27.0, 27.0), icon, 18.0, ICON);
-                write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
-                write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
-            }
+            pressed = pressed.or(popup::links::news(ui, Rect::from_min_size(pos2(left, middle.y + spot), vec2(3.0 * WIDE + 20.0, popup::links::NEWS)), NAME, CHANGELOG));
         }
-        if !store && notice::switches(ui, Rect::from_min_size(pos2(left, middle.y + 248.0), vec2(3.0 * WIDE + 20.0, notice::SWITCHES)), &self.updates, "While it’s closed") {
+        if !store && notice::switches(ui, Rect::from_min_size(pos2(left, middle.y + spot + 114.0 - less), vec2(3.0 * WIDE + 20.0, notice::SWITCHES)), &self.updates, "While it’s closed") {
+            self.click();
+        }
+        if let Some(address) = pressed {
+            // A test presses them too.
+            if !cfg!(test) {
+                popup::platform::open_page(&address);
+            }
             self.click();
         }
     }

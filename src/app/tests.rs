@@ -621,7 +621,7 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     assert!(s.app.updates.on() && std::fs::read_to_string(s.folder.join("updates.json")).unwrap().contains("\"on\": true"));
     found(&s, Stage::Found);
     s.wait(0.5);
-    assert!(s.words().contains(&"Quicker to open") && !s.words().contains(&"Between checks"));
+    assert!(s.words().contains(&"Quicker to open") && !s.words().iter().any(|words| words.starts_with("New in")));
     // Switched off, what went wrong is forgotten as well.
     found(&s, Stage::Trouble("No internet".into()));
     s.wait(0.5);
@@ -1041,4 +1041,25 @@ fn the_menu_can_be_had_while_the_settings_are_open() {
     s.settings(Section::General);
     s.open(false);
     assert!(s.app.settings.is_some(), "a click on the icon only brings them forward");
+}
+
+#[test]
+fn about_leads_to_the_site_the_source_and_someone_to_write_to() {
+    let mut s = Screen::with(level(72), level(38));
+    s.settings(Section::About);
+    let new = &*format!("New in {VERSION}");
+    for link in ["Website", "Source code", new, "Contact"] {
+        s.press(link);
+    }
+    s.wait(0.5);
+    // A PC without anything to write mail with still says where to.
+    assert!(s.words().contains(&popup::links::CONTACT) && !s.words().contains(&"Contact"), "{:?}", s.words());
+}
+
+/// The log is written before a version goes out, and its first line has to fit into its row.
+#[test]
+fn the_log_starts_with_this_version() {
+    let (version, line) = popup::links::newest(CHANGELOG).expect("CHANGELOG.md has no newest version");
+    assert_eq!(version, VERSION, "CHANGELOG.md doesn't have this version yet");
+    assert!(line.chars().count() <= 60 && !line.contains(['*', '`', '[', '#']), "{line}");
 }
