@@ -67,6 +67,18 @@ pub fn says_little(via: &str, name: &str) -> bool {
     every().any(|family| family.products.iter().any(|(product, link, called)| *link == Link::Shared && *called == name && *via == format!("{:04X}:{product:04X}", family.maker)))
 }
 
+/// Those with a battery for good that never say whether it's charging: a level that goes up is all there is to go by. Not on the list are
+/// those whose battery comes out, as a full one may have been put in.
+pub fn hides_charging(via: &str) -> bool {
+    const THEY: [&str; 19] = [
+        // SteelSeries: Arctis 1, 7X, 7P, 7, the wired base of the Pro, GameBuds and Rival Pro.
+        "1038:12B3", "1038:12B6", "1038:12D7", "1038:12D5", "1038:1260", "1038:12AD", "1038:1252", "1038:1280", "1038:230A", "1038:2317", "1038:1880",
+        // HyperX Cloud II with Kingston's number, Endgame Gear, and the Maxwell through its receiver.
+        "0951:1718", "3367:1970", "3329:4B19", "3329:4B18", "3329:4B29", "3329:4B28", "3329:4BA9", "3329:4BA8",
+    ];
+    THEY.contains(&via)
+}
+
 impl Family {
     pub fn product(&self, id: u16) -> Option<&'static (u16, Link, &'static str)> {
         self.products.iter().find(|product| product.0 == id)

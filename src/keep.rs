@@ -6,6 +6,7 @@ use crate::{
     family,
     find::{Found, Link},
     prefs::{Follow, Prefs},
+    settle::{Before, Cable, Settle},
     week::Week,
 };
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,13 @@ pub struct Known {
     /// What it said the last time it was asked. Nothing yet, right after the start.
     #[serde(skip)]
     pub now: Option<Reading>,
+    /// Whether its level can be true, going by the cable.
+    settle: Settle,
+}
+
+/// Two readings further apart than this, in seconds, don't show what was in between.
+fn unbroken(prefs: &Prefs) -> u64 {
+    (2 * prefs.every + 1) * 60
 }
 
 /// What there's a message about.
@@ -61,8 +69,7 @@ pub enum News {
 impl Known {
     /// Takes in what it said, and when. Gives back what there should be a message about.
     pub fn hear(&mut self, reading: Reading, when: u64, prefs: &Prefs) -> Option<News> {
-        // Two readings further apart than this don't show that it was on all the while.
-        let unbroken = (2 * prefs.every + 1) * 60;
+        let unbroken = unbroken(prefs);
         let before = self.now.replace(reading);
         if let Some((percent, charging)) = reading.level() {
             self.week.add(when, percent);
@@ -274,6 +281,31 @@ impl Item {
         self.known.hours_after(if self.kind == Device::Controller { ROUGHLY } else { ENOUGH.1 })
     }
 
+    /// What it says, but for a level that only the cable makes that high.
+    fn settled(&mut self, reading: Reading, plugged: bool, when: u64, prefs: &Prefs) -> Reading {
+        let cable = if plugged {
+            Cable::In
+        } else if family::hides_charging(&self.via) {
+            Cable::Hides
+        } else {
+            Cable::Says
+        };
+        let known = &mut self.known;
+        let before = Before {
+            // One of four steps is no level to count from.
+            last: known.last.filter(|_| known.step.is_none()).map(|last| (last, known.at)),
+            // A mouse that's silent is asleep. The others are switched off, and that's when they're charged.
+            seen: match known.now {
+                Some(Reading::Level { .. } | Reading::Rough { .. } | Reading::Filling) => true,
+                Some(Reading::Away) => self.kind == Device::Mouse,
+                // It has only just started. If that took a while it counts anyway.
+                None => true,
+                _ => false,
+            },
+        };
+        known.settle.hear(reading, cable, before, when, unbroken(prefs))
+    }
+
     pub fn face(&self, label: &str) -> Face {
         self.known.face(self.kind, label, self.program())
     }
@@ -464,11 +496,11 @@ impl Kept {
 
     /// Takes in everything that was found, and when. What was there before and wasn't found now is gone.
     pub fn hear(&mut self, found: Vec<Found>, when: u64, prefs: &Prefs) -> Vec<Told> {
-        let found = self.joined(found);
+        let (found, plugged) = self.joined(found);
         let places = self.places(found.iter().map(|new| (new.kind, new.name.as_str(), new.via.as_str())));
         let mut here = vec![false; self.devices.len()];
         let mut news = Vec::new();
-        for (new, place) in found.into_iter().zip(places) {
+        for ((new, place), plugged) in found.into_iter().zip(places).zip(plugged) {
             let place = match place {
                 Some(place) => place,
                 // Whether anything's behind a receiver that says nothing isn't known until it answers.
@@ -489,11 +521,13 @@ impl Kept {
             if when.abs_diff(item.seen) > 24 * 3600 {
                 item.seen = when;
             }
-            if Self::is_on(item, prefs)
-                && let Some(what) = item.known.hear(new.reading, when, prefs)
-                && let Some((percent, _)) = new.reading.level()
-            {
-                news.push((item.id, percent, new.reading.step(), what));
+            if Self::is_on(item, prefs) {
+                let reading = item.settled(new.reading, plugged, when, prefs);
+                if let Some(what) = item.known.hear(reading, when, prefs)
+                    && let Some((percent, _)) = reading.level()
+                {
+                    news.push((item.id, percent, reading.step(), what));
+                }
             }
         }
         for (item, here) in self.devices.iter_mut().zip(here) {
@@ -543,8 +577,9 @@ impl Kept {
         self.devices.len() - 1
     }
 
-    /// While it charges, a mouse is there by cable as well as behind its receiver. That's one mouse.
-    fn joined(&self, mut found: Vec<Found>) -> Vec<Found> {
+    /// While it charges, a mouse is there by cable as well as behind its receiver. That's one mouse. Also which of them are on a cable.
+    fn joined(&self, mut found: Vec<Found>) -> (Vec<Found>, Vec<bool>) {
+        let mut plugged: Vec<bool> = found.iter().map(|one| one.link == Link::Cable).collect();
         let mut at = 0;
         while at < found.len() {
             let Some(other) = (found[at].link == Link::Cable).then(|| self.other_half(&found, at)).flatten() else {
@@ -552,7 +587,10 @@ impl Kept {
                 continue;
             };
             let cable = found.remove(at);
-            let radio = &mut found[other - usize::from(other > at)];
+            plugged.remove(at);
+            let other = other - usize::from(other > at);
+            plugged[other] = true;
+            let radio = &mut found[other];
             if cable.is_live() {
                 radio.reading = cable.reading;
             }
@@ -561,7 +599,7 @@ impl Kept {
             }
             radio.sure |= cable.sure;
         }
-        found
+        (found, plugged)
     }
 
     /// The same one as this, which is on a cable, but behind its receiver.
@@ -706,6 +744,7 @@ impl Kept {
             let known = match new.known.at {
                 0 => Known { now: new.known.now, ..old.known },
                 at => Known {
+                    settle: new.known.settle,
                     last: new.known.last,
                     step: new.known.step,
                     warned: old.known.warned || new.known.warned,

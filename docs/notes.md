@@ -22,6 +22,8 @@ no installer, and online only to look for new versions if that's switched on. Wr
 - Without any, the popup has two empty rings and a button to look again. One that's gone says Unplugged, but only if nothing else of its kind is
   there. After two months it's forgotten.
 - The Cloud Alpha doesn't tell its level while it charges, so then there's only a bolt.
+- Most devices go by their battery's voltage, which the cable lifts at once: 76% becomes 91% in a second, and 87% when it's out again. So on the cable, and for
+  20 minutes after, the level goes up by a point a minute at most, from the last one before it. A charge that nobody saw, such as while the PC was off, counts at once.
 - The icon is put on the taskbar again 5, 15, 45 and 120 seconds after the start, and at every check, as a taskbar that starts later loses it.
 
 ## Settings
@@ -49,6 +51,8 @@ out, and tested with made-up answers.
 - `src/controller.rs` has the controllers. PlayStation and Switch ones are only listened to for a moment; by Bluetooth they leave the battery out until Steam or a game
   has switched them over, which Charge doesn't do, so until then it says On. For those that Windows takes for an Xbox controller it's what XInput says, in four steps, and
   nothing for Razer's, which always say they're nearly empty. If Bluetooth has the same one to the percent, that counts. A made-up controller, such as one of ViGEm's, is left out.
+- `src/settle.rs` keeps a level from jumping on the cable. `family::hides_charging` lists those that never say whether they charge. By Bluetooth Windows doesn't say so
+  either, and there a level that jumps is shown as it is, as someone may have put a fresh battery in.
 - `src/week.rs` keeps the last seven days.
 - `src/using.rs` finds out which are in use, and only looks if there are several of a kind. For headphones that's Windows' own output, or whatever else is
   being played on if that belongs to no headset, as with Sonar. For a mouse, Windows says which one moved while it's on its way to the icon: only which, not
@@ -110,6 +114,15 @@ read as fuller than it is. Such a mouse never says that it's full either.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
 
+## What's new
+
+`CHANGELOG.md` has every version, newest first. It's written once and used three times: About shows the line below the newest heading,
+GitHub's release has the whole entry, and `update.txt` gets its short lines from it.
+
+- The heading is `## 0.0.0 · 1 January 2027`, and the line below it says the main thing in at most 60 characters, without markdown.
+- Then what someone notices, a line each, about five at most. New things first.
+- Small faults aren't listed one by one: "Bug fixes and improvements" covers them. One gets its own line only if people ran into it, or have to do something.
+
 ## New versions
 
 A card above the popup asks once how someone wants them: automatically, only to be told, or not at all. Until there's an answer, and after a
@@ -142,3 +155,13 @@ A release, on the PC with the key:
 
 `cargo test -p renew --features renew/trial` runs the whole of it with programs that take each other's place. With that feature
 `RENEW_FROM` and `RENEW_KEY` say whom to ask and which key counts; the real program doesn't have it.
+
+## The links in About
+
+Below the version are the app's page on taskbar.cc, its source code and an address to write to (`popup/src/links.rs`, the same file in every app).
+The app itself doesn't go online for them: a press hands the address to the browser, or to whatever someone writes mail with. As not every
+PC has that, the button then shows the address for a few seconds.
+
+The row below them says what the newest version brought: the first line of `CHANGELOG.md`, which is built into the program. A press
+opens the whole list on GitHub. A test holds that the list starts with the version in `Cargo.toml`. While a new version waits, its card
+has that place.

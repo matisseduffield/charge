@@ -63,7 +63,7 @@ fn a_mouse_on_its_cable_is_still_the_same_mouse() {
     let usual = Prefs::default();
     let cable = |name: &str, reading| one("046D:C094", Device::Mouse, name, Link::Cable, reading);
     let mut kept = Kept::default();
-    kept.hear(vec![superlight(level(20)), cloud(level(50))], 1000, &usual);
+    kept.hear(vec![superlight(level(25)), cloud(level(50))], 1000, &usual);
     let id = kept.devices[0].id;
     // Its receiver says it's away, or still something old, or nothing at all.
     for (radio, when) in [(Some(Reading::Away), 1300), (Some(level(20)), 1600), (None, 1900)] {

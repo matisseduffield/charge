@@ -24,6 +24,7 @@ pub mod razer;
 pub mod report;
 pub mod ring;
 pub mod seen;
+pub mod settle;
 pub mod sounds;
 pub mod standard;
 pub mod steelseries;
